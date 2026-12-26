@@ -2208,3 +2208,73 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | --- | --- | --- | --- | --- |
 | 49.1 | A yes under today's words; under those of 21 Dec 2026 (given before, or from an older partner app) | The tick is offered, the one thank-you goes; each yes keeps its version, also at the next visit | WWI `aYesUnderTodaysWords…` | OK-tested |
 | 49.2 | The words of 17 Dec; `V1` | No tick, no thank-you; `V1` refused for a new yes | same | OK-tested |
+
+## 50. Every salon of the city (`GET /salons/list`, V298–V302; `feat/city-and-profile-2026-12`)
+
+Tests: `CLI` = `CityListIntegrationTest`, `CLP` = `CityListPlanIntegrationTest`, `FIT` = `FilesIntegrationTest`, `LCT` = `ListCursorTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 50.1 | A search within 2 km: names, services, pictures, slips, `%` and `_`, five Indian scripts | The same salons in the same order as `GET /salons?q=` | CLI `aSearchFindsTheSame…` | OK-tested |
+| 50.2 | The whole city to its last page; 50 salons in one building across a page's end | Each once, nearest first, at the same distance by id; `next` null at the end | CLI `theWholeCityPageByPage…` | OK-tested |
+| 50.3 | Exactly 30 salons | One page, `next` null, no empty page after it | same | OK-tested |
+| 50.4 | A salon 1.9 km away across the city's border; one 2.1 km away across it | Listed by distance among the city's; not listed | CLI `theBorderTwo…` | OK-tested |
+| 50.5 | A small town beside a big city, to its last page | The town's all, never the big city's beyond 2 km | same | OK-tested |
+| 50.6 | A salon with a pincode nobody knows | In the nearest known pincode's city | CLI `aPincodeNobodyKnows…` | OK-tested |
+| 50.7 | No live salon in the city; no city around the point | The nearest ones anywhere: `NEAREST_NO_SALON_IN_CITY`, `NEAREST_CITY_UNKNOWN` | CLI `aCityWithNoSalon…` | OK-tested |
+| 50.8 | The city's first salon opens while somebody scrolls the nearest ones; its only one pauses | Her pages finish as they began; the next list is the city's within a minute. At once "no salon" | same | OK-tested |
+| 50.9 | 1, 9 and 10 salons; all in one group; one without a group | `cityTotal` 1, 9, null; no tabs below 10 or with one group; without a group: in All, in no tab | CLI `tabsFromTen…` | OK-tested |
+| 50.10 | Between two pages salons pause, close, move, change name or group, open; the one the cursor stands on is suspended | None twice, none of the others missed | CLI `salonsThatChange…` | OK-tested |
+| 50.11 | A name from a tab: only there; in one other; only without a group; also elsewhere; nowhere | Stays; moves there; All; All; stays, empty | CLI `aNameFromATab…` | OK-tested |
+| 50.12 | A service from a tab: there; only in one other; in several others | Stays; moves there; All. Filters count, the whole city | CLI `aServiceStays…` | OK-tested |
+| 50.13 | A name with filters on; the app says `qKind` itself | Filters left out, `filtersIgnored`; as the app says | same | OK-tested |
+| 50.14 | The next page of a search that moved | Goes on in the new tab, filters still left out | CLI `aSearchThatMoved…` | OK-tested |
+| 50.15 | "Women staff" and the kind; a tab with none of them | Narrowed; `allCount` says how many are in All | CLI `filtersForTheKind…` | OK-tested (nothing sets women staff yet) |
+| 50.16 | More than 100 salons for the filter's button | `{count: 100, more: true}` | CLI `theCountStops…` | OK-tested |
+| 50.17 | The Play review salon | Only for test accounts | CLI `aTestSalon…` | OK-tested |
+| 50.18 | An unpaid salon while payments are set up | Left out (the same rule as `GET /salons`) | read in the code (`NOT_LAPSED`) | OK-untested |
+| 50.19 | The 61st page in a minute; the 401st in a day; the 31st new search; the older app's address | 429 with `Retry-After`; the search's next page still comes; no limit there | CLI `sixtyPages…`, `thirtyNewSearches…` | OK-tested |
+| 50.20 | The database is slow | 503 `SERVICE_BUSY` with `Retry-After` after a second | CLI `aSlowDatabase…` | OK-tested |
+| 50.21 | More than 10 lists at the same moment on a server | A short wait, then 503 with `Retry-After: 2` | `CitySalonsTest` | OK-tested |
+| 50.22 | Redis is down | The list goes on without limits | `CitySalonsTest` | OK-tested |
+| 50.23 | A cursor somebody made up; a point outside India; one letter; an unknown group | 400 | CLI `whatIsRefused`, LCT | OK-tested |
+| 50.24 | A service is switched off, renamed; its barber has no hours; the salon is renamed, moved, suspended | The list follows with the change itself | CLI `theListFollows…` | OK-tested |
+| 50.25 | Two changes of the same salon at once, again and again | No deadlock, no wrong row | CLI `twoKindsOfChange…` | OK-tested |
+| 50.26 | The row can't be made | The change isn't saved either | CLI `aRowThatCant…` | OK-tested |
+| 50.27 | A row is wrong all the same | Found and put right at night, an ERROR in the log | CLI `theListFollows…` | OK-tested |
+| 50.28 | Somebody changes the statement so that it sorts the city | The test fails | CLP | OK-tested |
+| 50.29 | A shop's photo is uploaded; one from before; one that can't be read; it is deleted | Small copy at once; by the job, once; left as it is; both go | FIT `aShopsPhotoGets…` | OK-tested |
+| 50.30 | Storage doesn't answer while the job runs | The round stops; the next goes on; a photo is given up after 10 tries | read in the code | OK-untested |
+| 50.31 | 200 pages a second on Neon with 20,000 salons, bookings beside it | To be measured before release (Siddharth's test 8) | — | GAP |
+| 50.33 | The card's two prices without a search, after a service, after a name; an offer for hours that are over or full today | The kind's most common; the searched one first; as without; `offerFreeToday` false | CLI `theTwoPrices…` | OK-tested |
+| 50.32 | The read copy is stopped while lists come in | The main database answers (as `GET /salons`, the same `ReadCopy`) | the older list's tests | OK |
+
+## 51. Price groups instead of levels (V298)
+
+Tests: `PGI` = `PriceGroupIntegrationTest`, `PGR` = `PriceGroupRuleTest`, `PGS` = `PriceGroupStateTest`, `SPL` = `SalonPhotosAndLevelIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 51.1 | A price exactly on a range's edge, each service | ₹199 pocket, ₹200 mid, ₹499 mid, ₹500 higher; and so on | PGR `aPriceOnTheEdge…` | OK-tested |
+| 51.2 | Three groups; two; four | The middle; the lower; the lower of the two in the middle | PGR `theMiddleGroup…` | OK-tested |
+| 51.3 | Only a facial; only a men's haircut; only a massage | None, and what is missing; a group; a group | PGR `twoCommonServices…` | OK-tested |
+| 51.4 | Kids, bridal, packages, a price of ₹0 | Don't count | PGR `onlyWhatCounts…` | OK-tested |
+| 51.5 | "Threading" from before; "Hair cut", "Ladies haircut", "Haircut and beard" typed by the owner; a 90-minute massage | Eyebrow threading; none of these counts | PGR `onlyTheExactNames…` | OK-tested |
+| 51.5b | "Haircut" in a men's, unisex or other salon; in a parlour; with "Women's haircut" beside it | The men's range; the women's; both count | PGR `aHaircutIsAMans…` | OK-tested |
+| 51.6 | A salon whose services have names of its own, or in Hindi or Telugu | No group: only in All, and `missing` says what to add from our list | PGR `onlyTheExactNames…` | INCONVENIENCE (Padma's rule: never guess) |
+| 51.7 | The owner looks before sending the salon | The group, each service with its range; nothing is kept yet | PGI `theOwnerReads…` | OK-tested |
+| 51.8 | A bridal specialist | No group, `bridalOnly` | same | OK-tested |
+| 51.9 | A price changes in the last second of the 7 days; a second later | At once; in 30 days, with the date | PGI `sevenDays…`, PGS | OK-tested |
+| 51.10 | A second before the 30 days are over; when they are | Nothing; it moves, also in the customers' list | same | OK-tested |
+| 51.11 | Another price of the same new group in between; the old price back | The days go on; it stays | PGI `sevenDays…`, `pricesPutBack…` | OK-tested |
+| 51.12 | The price was saved by an older server | Found at night; the days count from the price history | PGI `aPriceSavedByAServer…` | OK-tested |
+| 51.13 | Our ranges change; the owner says another kind | 30 days from then, not from the old prices | PGI `anotherKind…` | OK-tested |
+| 51.14 | A salon that was live with a level | Its 7 days start with the first round after the deploy; the card until it was shown | PGI `aSalonThatWasLive…` | OK-tested |
+| 51.15 | Two services saved at the same moment | Both count | PGI `twoServices…` | OK-tested |
+| 51.16 | We think a price is typed wrong | Only the owner's yes changes it, in his name in the history; no; asked twice; changed meanwhile; another owner | PGI `ourTeamAsks…` | OK-tested |
+| 51.17 | The owner says the group is wrong | One note, the newest words; "right" with a reason; decided twice: 409 | PGI `theOwnerTellsUs…` | OK-tested |
+| 51.18 | Our team corrects the group | Who, when, why; it stays while the prices say the same; no price changes | same, PGS | OK-tested |
+| 51.19 | A helper, somebody without a salon, a field agent | 403 `OWNER_ONLY`; 404 `NO_SHOP`; 403 `SUPER_ADMIN_ONLY` | PGI `whoMayDoWhat` | OK-tested |
+| 51.20 | A new salon is sent without a level; an older app sends one | Accepted; kept | SPL `theNewAppNeeds…` | OK-tested |
+| 51.21 | A brand without a level; one of the names missing; a blank name | Waits for our team; 400; none any more | SPL `aBrandIsAsked…` | OK-tested |
+| 51.22 | The owner is told on the day it moves | Not yet: messages come with a later piece | — | GAP |

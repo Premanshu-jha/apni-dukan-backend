@@ -2488,7 +2488,106 @@ customers too, so a helper sees an online customer's number on that booking whil
 though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
 that customer; it was so before this round).
 
+### The city list: every salon of the city (V298–V302; customer app: the round of 26 Dec 2026)
+
+`GET /salons/list` (`SalonListController` → `CitySalons` → `CityListReads`) shows every live salon of the customer's city, nearest
+first, 30 at a time. Distance alone decides the order. `GET /salons` stays as it was, for older apps.
+
+| Asks | |
+| --- | --- |
+| `lat`, `lng` | needed; in India, else 400 on `lat` |
+| `q` | 2 to 60 characters; the same finds as the list with a search has (names, bookable services, their pictures, slips), in the whole city |
+| `qKind` | `NAME` or `SERVICE`, when the app knows (a chip is a service); left out: a word that names one of our service pictures is a service; other words are a name when a salon's name matches |
+| `group` | the open tab: `POCKET`, `MID`, `HIGHER`; left out: All |
+| `category` | one or more `SalonCategory` |
+| `womenStaff` | `true`: only salons that said a woman can serve you (nothing says so yet: `salon_list.women_staff` waits for the profile) |
+| `cursor` | the page before's `next`, with everything else the same |
+
+| Answers | |
+| --- | --- |
+| `salons` | the cards: `id, name, addressLine, area, city, distanceKm, distanceMetres, photoUrl, photoSmallUrl, rating, prices, serviceCount, today, openNow, closedToday, offer, offerFreeToday, load, category, priceGroup, brand {name, branches}, knownFor`. As `GET /salons` where the name is the same; `photoSmallUrl` (640 px wide, whole) null: use `photoUrl`; `prices`: at most two `{name, pricePaise, priceIsFrom}`, the searched service first, then the kind's most common; `offerFreeToday`: a time is still free today inside the offer's hours (null: no offer today); `load.nextFree` is the next free time; `knownFor` is `[]` until the profile |
+| `next` | null: the end |
+| `city`, `scope` | the city's name (null: not known); `CITY`, `NEAREST_NO_SALON_IN_CITY` or `NEAREST_CITY_UNKNOWN` |
+| `cityTotal` | first page: how many live salons the city has, below 10; else null |
+| `tabs` | first page: the groups to show, in order; `[]`: no tabs (fewer than 10 salons, or one group). Later pages: null |
+| `shownGroup` | the group these salons are of; null: All |
+| `foundIn` | null: nothing moved; `{where: GROUP, group}` or `{where: ALL, group: null}`: the search moved there. The next pages go on there by themselves |
+| `matchedBy` | `NAME`, `SERVICE`, null (no search, or nothing found) |
+| `filtersIgnored` | filters were on, and a search by name leaves them out |
+| `allCount` | this tab has none with these filters: how many are in All, to 100; else null |
+
+`GET /salons/list/count` (the same, without `cursor`): `{count, more}`, to 100.
+
+- **How it is fast.** `salon_list` has one short row for each live salon: its city, place, group, kind, brand, name and services.
+  The database walks the map index (`city_id`, `location`) outward from the customer and stops after a page; it never sorts a
+  city. `CityListPlanIntegrationTest` fails when a change of the statement makes it sort. Paused, unpaid and test salons are read
+  live, so a pause works at once.
+- **Across the border.** Salons within 2 km are listed whatever city they are in, by distance among the others. A city without a
+  live salon, or none known around the point: the nearest ones, wherever.
+- **Which city.** `city_pincodes`, filled by `R__Salon_city_list` from the same directory the Leads page uses. A pincode nobody knows
+  takes the nearest known one's city. The table says it for the salons and for the customer's point.
+- **How it stays right.** A change of a salon's services, staff, hours, name, place, status, kind, brand or price group moves its
+  `setup_version`; that makes its row anew at commit, in the same transaction, under a lock for that salon. If the row can't be made,
+  the change isn't saved. `CityListCheckJob` compares all rows at 3:20 every night; anything it finds is an ERROR in the log.
+- **Limits.** 60 pages a minute and 400 a day for a person (429 `TOO_MANY_REQUESTS`), 30 new searches a minute (a search's next
+  pages count as pages only); at most 10 list reads at once on a server, each at most a second (503 `SERVICE_BUSY`). All with
+  `Retry-After`. Redis down: let through.
+- **Not stored:** the list itself. Only which groups a city has is kept, for 60 seconds.
+
+**By hand in the database.** A statement that changes thousands of salons at once takes a lock for each and may run out of them
+("out of shared memory"): do it a few hundred at a time. After changing `salon_list_made`, add one to `ROUND` in
+`R__Salon_city_list`.
+
+**Small photos.** A shop's photo gets a small copy at upload (`SmallPhotos`: the whole picture, 640 px wide, about 40 KB, beside the big one in
+R2). `SmallPhotoJob` makes the ones from before, at most 60 a minute, and stops a round when storage doesn't answer; one that can't be
+read is left as it is. Deleting a photo deletes both. How many are left: `SELECT count(*) FROM files WHERE purpose = 'SHOP_PHOTO' AND
+NOT has_small AND small_tries < 10`. To try the given-up ones again: `UPDATE files SET small_tries = 0 WHERE NOT has_small`.
+
+### Price groups instead of levels (V298)
+
+A salon's group comes from its own list prices, never from the owner's choice. It says price, not quality.
+
+- **The rule** (`PriceGroupRule`): each common service that counts for the salon's kind is compared with its own range; the salon gets
+  the middle group, of two the lower. Men's: haircut, beard trim, facial. Parlour: women's haircut, eyebrow threading, clean-up,
+  facial. Unisex, other: all six. Spa: 60-minute body massage, facial. It needs two of them, or the men's haircut or the massage
+  alone; with fewer it has no group and is only in All. Offers don't count, a "from" price counts by its start, ₹0 isn't a price.
+- **Common services** are recognised by their exact names in our service list (`CommonService`), and "Threading" as that list called
+  it before; a name the owner typed is never guessed at. "Haircut" uses the men's range, in a beauty parlour the women's; a salon with
+  "Haircut" and "Women's haircut" has both counted. The service list now has "Eyebrow threading", "Bridal trial" and "Body massage, 60 minutes"; salons'
+  services keep their names.
+- **The ranges** are rows of `price_group_ranges`: `city_id` null is everywhere's, a city's own row wins. Changing them needs no
+  release: `INSERT INTO price_group_ranges (city_id, service, mid_from_paise, higher_from_paise) SELECT id, 'FACIAL', 80000, 200000
+  FROM list_cities WHERE kind = 'CITY' AND name = 'Pune';`. A salon that this moves gets its 30 days from the next night on.
+- **Over time** (`PriceGroupState`): for 7 days from its first group (at approval; for salons live before this version, the first
+  round after the deploy) it follows the prices at once. After that it moves once the prices have given another group for 30 days. A
+  salon without a group gets one at once. `PriceGroupJob` moves them every hour, and looks at all of them at 2:10 every night: a price
+  saved by an older server is found then, and its days count from the services' history (`salon_services_aud`).
+- **Our team** (super admins) can correct the group, with a reason; it is kept with who and when (`salon_price_group_events`) and
+  stays while the prices give what they gave then. It **never changes a price**: it asks, and only the owner's yes changes it, in his
+  name.
+
+| Call | |
+| --- | --- |
+| `GET /salon/price-group` | The owner (403 `OWNER_ONLY`), before the salon is live too. `{now, live, counted: [{serviceId, serviceName, pricePaise, priceIsFrom, group, ranges: {midFromPaise, higherFromPaise}}], next: {group, on} or null, missing: [names in our service list], bridalOnly, correctsUntil, levelsGone, suggestions: [{id, serviceId, serviceName, pricePaise, suggestedPaise}], note: {words, at, answer, reason} or null}`. `next.group` null: to none |
+| `PUT /salon/price-group/note` | `{words}` (2 to 500): "Is this wrong? Tell us". Answers with the group. One waits for each salon; new words replace it |
+| `POST /salon/price-group/levels-gone-seen` | 204: `levelsGone` is false from now on |
+| `POST /salon/price-suggestions/{id}/answer` | `{yes}`. Answers with the group. 404 `SUGGESTION_NOT_FOUND`; 409 `SUGGESTION_OVER` (answered, replaced, or the price changed meanwhile) |
+| `GET /admin/price-groups/notes?page=` | Super admins. `{notes: [{id, shopId, salonName, words, at, priceGroup}], total}`, 20 a page, the longest waiting first |
+| `POST /admin/price-groups/notes/{id}/right` | `{reason}` → 204; the owner reads the reason. 404 `NOTE_NOT_FOUND`, 409 `NOTE_OVER` |
+| `GET /admin/price-groups/{shopId}` | `{shopId, salonName, priceGroup, history: [{kind, from, to, byName, reason, at}], suggestions: [{id, serviceId, serviceName, oldPaise, suggestedPaise, byName, at, answer, answeredAt}]}`. 404 `SALON_NOT_FOUND` |
+| `PUT /admin/price-groups/{shopId}` | `{group, reason}`; `group` null or left out: none. Answers as above |
+| `POST /admin/price-groups/{shopId}/price-suggestions` | `{serviceId, pricePaise}` (from ₹1). Answers as above. 404 `SERVICE_NOT_FOUND` |
+
+**The old levels** (`shops.level`) stay for installed apps: they may send, read and filter by them, and our team's calls work.
+Nothing new reads them. Sending a salon for its visit needs none any more. A brand is still kept inside as `CITY_BRAND` or
+`BIG_BRAND` and approved by our team; the new apps send `brandName` and `branchName` without `level` to ask for one, and a blank
+`brandName` to say the salon is of none. How it ends: once no app from before this round is in use (Analytics, app versions; or the
+lowest allowed version is raised), `level` leaves the requests and answers and `GET /salons`, a migration adds
+`shops.brand_approved` in place of the two brand levels, and `level` and `level_requested` are dropped.
+
 ### Salon sign-up: level, brands, photos, no licence (V263–V266; round 2026-12)
+
+**Levels are gone since the round of 26 Dec 2026: see "Price groups instead of levels"; what follows is for older apps.**
 
 The contract is in `docs/round-2026-12/api.md`, part 5. A salon picks a level (`shops.level`; a brand level waits in
 `level_requested` until our team links its `brands` row and approves); each branch is its own salon. Photos are kept one by
@@ -4720,6 +4819,19 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes for the city list and price groups (V298 to V302; deploy the backend first; old apps keep working)
+
+Unknown fields are refused, so **no app may send anything of this before the backend is live**.
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salons/list`, `/salons/list/count` | new; see "The city list" | customer app: the home list, tabs, filters and search |
+| `/salon/price-group…`, `/salon/price-suggestions/{id}/answer` | new; see "Price groups instead of levels" | partner app: the group before sending and under Services; the "Levels are gone" card while `levelsGone`; read the group again after saving a service |
+| `/admin/price-groups…` | new | admin website: "Price group" of Salon checks; the salon's page |
+| `POST /shops/me/submit` | never asks for `level` | partner app: take the question away |
+| `PATCH /shops/me`, `POST /shops` | `brandName` and `branchName` without `level` ask for a brand (400 naming the missing one); a blank `brandName` takes it away | partner app: "part of a brand" beside the kind |
+| `GET /salon/service-catalog` | "Threading" is "Eyebrow threading"; new: "Bridal trial", "Body massage, 60 minutes" | partner app: its translations and pictures go by these names. A salon that has "Threading" keeps it |
+
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
 | Call | Now | Who uses it |
@@ -5758,6 +5870,8 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
 | `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
+| `SALON_LIST_AT_ONCE`, `SALON_LIST_SECONDS` | 10, 1 | `GET /salons/list`: reads at once on one server, and the longest one may take (then 503) |
+| `SALON_LIST_PAGES_PER_MINUTE`, `SALON_LIST_PAGES_PER_DAY` | 60, 400 | Its pages for one person (then 429) |
 | `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. Its free times don't wait for it. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
@@ -5886,6 +6000,20 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V298–V302** (price groups, the city list, small photos): V298 and V299 make new tables and functions, nothing in use is touched
+but `users` and `salon_services` for the new keys (a moment). V300 puts triggers on `shops` and `salon_versions` (a moment each, at most
+3 s of waiting; if it gives up, deploy again). V301: two columns with constant defaults on `files` (no rewrite); V302: its index,
+CONCURRENTLY. Then `R__Salon_city_list` fills `city_pincodes` and makes every live salon's row, 500 at a time, each batch its own
+transaction (0.2 ms a salon). It runs again whenever the pincode data changes.
+The first hour after the deploy: `PriceGroupJob` works out every live salon's group 45 seconds after the start (until then all are in
+All, no tabs), and `SmallPhotoJob` makes the old small photos.
+**Rolled back** to a server from before: the triggers stay and keep `salon_list` right for it too; price groups stand still (the
+night after going forward again finds what changed); new photos get their small copy later. An app that calls `/salons/list` gets 404
+`NOT_FOUND`, so the apps go back first.
+A failing trigger refuses the salon's own change (chosen on purpose). To take the list out of the way in an emergency: `DROP TRIGGER
+tr_salon_versions_list_upd ON salon_versions; DROP TRIGGER tr_salon_versions_list_ins ON salon_versions;`, and make them again with
+V300's last two statements and a `SELECT salon_list_fill(...)` walk (as `R__Salon_city_list` does).
 
 **V296, V297** (a walk-in from a missed booking): an empty, nullable column with a key on `appointments` (no rewrite, no scan), then
 its unique index CONCURRENTLY (as V24). An older server ignores the column: bookings linked meanwhile read "No-show undone" there.
