@@ -54,7 +54,8 @@ public final class SalonResponses {
      * @param woman  the owner told customers she is a woman, with her yes ("Your salon's page"); false says nothing
      * @param womanTickEnded this save gave the profile another name, so that tick is gone: the owner asks again
      * @param askSamePerson before another name is saved, ask whether it is still the same person (UpdateStaff.samePerson): customers see her as a
-     *               woman, or somebody with a coming booking asked for this one by name
+     *               woman, somebody with a coming booking asked for this one by name, or somebody can open the salon through this
+     *               profile (a sign-in or a waiting invitation; not the owner's own)
      */
     public record StaffResponse(UUID id, String name, boolean active, List<UUID> serviceIds, List<ShiftOut> hours,
                                 String loginPhone, UUID photoFileId, long version, Instant createdAt,
