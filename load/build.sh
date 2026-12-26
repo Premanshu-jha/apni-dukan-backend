@@ -11,4 +11,26 @@ git diff --stat
 mvn -B -q -Dmaven.test.skip=true package
 cp target/*SNAPSHOT.jar /tmp/server-g.jar
 git checkout -q src
+
+# A try of the smallest fix for "Redis is down and every answer takes seconds": a third jar, for one run only
+mkdir -p /tmp/jar && (cd /tmp/jar && unzip -q -o /tmp/server.jar)
+J=$(for j in /tmp/jar/BOOT-INF/lib/*.jar; do unzip -l "$j" 2>/dev/null | grep -q 'LettuceClientOptionsBuilderCustomizer.class' && echo "$j"; done | head -1)
+P=$(unzip -l "$J" | grep -o '[a-z/]*LettuceClientOptionsBuilderCustomizer.class' | sed 's/.class//; s#/#.#g'); echo "customizer: $P"
+cat > src/main/java/in/apnidukan/config/RedisDownFast.java <<J2
+package in.apnidukan.config;
+
+import io.lettuce.core.ClientOptions;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+class RedisDownFast {
+    @Bean
+    $P redisDownFast() {
+        return b -> b.disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS);
+    }
+}
+J2
+mvn -B -q -Dmaven.test.skip=true package && cp target/*SNAPSHOT.jar /tmp/server-fix.jar
+rm src/main/java/in/apnidukan/config/RedisDownFast.java
 javac -d /tmp/load load/Load.java

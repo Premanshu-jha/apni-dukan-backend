@@ -3,29 +3,28 @@ cd load
 export JWT_SECRET=$(cat /tmp/jwt)
 L="java -Xmx1g -cp /tmp/load Load"
 q() { psql -qAt -c "$1"; }
+stop() { kill $(cat /tmp/pid-8080); while kill -0 $(cat /tmp/pid-8080) 2>/dev/null; do sleep 0.5; done; }
 nohup $L google > /tmp/google.log 2>&1 &
-bash server.sh /tmp/server.jar 8080 /tmp/s1.log
-echo "== the first round of price groups"; s=$(date +%s); sleep 46
-while [ "$(q "SELECT locked_until > clock_timestamp() FROM job_leases WHERE name = 'price-groups'")" = t ]; do sleep 2; done; echo "over $(( $(date +%s) - s )) s after the start"
-q "SELECT 'groups: ' || string_agg(coalesce(g::text, 'none') || '=' || n, ' ') FROM (SELECT price_group g, count(*) n FROM salon_list GROUP BY 1 ORDER BY 1) x"
-q "VACUUM ANALYZE"
-echo "jit is $(q 'SHOW jit')"
-$L a "jit on"
+echo 125 > ramp.txt; B=93
 q "ALTER ROLE clozest_app SET jit = off"
-docker restart "$PG_BOX" >/dev/null; until pg_isready -q; do sleep 0.2; done; sleep 1
-echo "== after a restart of the database (its own memory empty, the machine's not)"
-$L first || true
-$L a "jit off, as go-live sets it"
-echo "== how much this machine holds"; date +%T
-$L ramp
-R=$(cat ramp.txt); [ "$R" -ge 10 ] || R=10
-B=$(( R * 3 / 4 )); C=$(( B * 4 / 3 ))
-echo "B: $B list pages a second (three quarters of what it held), C: $C (a third more, as 200 to 150)"; date +%T
-$L run "bookings alone, before" 120 0
-$L run B 240 $B
-$L run "bookings alone, after" 90 0
-$L run C 120 $C
-$L run D 210 $B two=45-165:$(( B * 20 / 150 > 2 ? B * 20 / 150 : 2 ))
-$L run "D with all 20 two-service searches a second" 60 $B two=10-50:20
-$L run F 165 $B directions=2 "at=45:docker stop -t 1 $REDIS_BOX" "at=105:docker start $REDIS_BOX"
+echo "== the number rule"; 
+bash server.sh /tmp/server.jar 8080 /tmp/s0.log --app.policy.public-number-version=2026-12-25 --app.policy.number-needed-from=2027-02-01
+sleep 65; q "VACUUM ANALYZE"; $L a "number needed: new salons"
+stop
+q "BEGIN; ALTER TABLE policy_consents DISABLE TRIGGER USER; INSERT INTO policy_consents (user_id, side, version, adult, accepted_at) SELECT owner, 'PARTNER', '2026-12-26', true, now() FROM lt.s; ALTER TABLE policy_consents ENABLE TRIGGER USER; COMMIT"
+bash server.sh /tmp/server.jar 8080 /tmp/s0b.log --app.policy.public-number-version=2026-12-01 --app.policy.number-needed-from=2026-12-08
+sleep 5; $L a "number needed: everybody"
+stop
+bash server.sh /tmp/server.jar 8080 /tmp/s1.log; sleep 50; date +%T
+$L run "warming up, not counted" 40 60 > /dev/null
+$L run "bookings alone" 90 0
+(for i in 1 2; do timeout 122 bash -c 'while :; do :; done' & done; wait) & sleep 1
+$L run "bookings alone, two of the four cores kept busy by something else" 120 0; wait %2 2>/dev/null || true
+for r in 10 30 60; do $L run "bookings beside a few list pages" 120 $r; done
+$L run "B again" 180 $B
+stop; date +%T
+echo "== F with the fix tried"
+bash server.sh /tmp/server-fix.jar 8080 /tmp/s2.log; sleep 50
+$L run "warming up, not counted" 40 60 > /dev/null
+$L run "F, with the fix" 165 $B directions=2 "at=45:docker stop -t 1 $REDIS_BOX" "at=105:docker start $REDIS_BOX"
 date +%T
