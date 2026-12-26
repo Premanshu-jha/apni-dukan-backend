@@ -1134,7 +1134,7 @@ flowchart LR
   hand-over, a clean-up or an older server. For the owner it is refused like any other, he can't ask about it, and own pictures
   are stopped, in his next salon too. Super admins get an email without a link; they see where the bytes lie (`storageKey`), and
   only they end a lock (`/locked/{pictureId}/unlock`, with a reason), by the written procedure. A link given before the lock
-  works until it runs out: 30 minutes at most for a card's own picture (`FileRefService.OWN_PICTURE`). If a hand-over or a
+  is dead within about 20 seconds ("Where a photo's bytes are"). Since V321 the same lock is for work photos, a salon's own photos and files in tickets (`kind`). If a hand-over or a
   closing took the file while the AI was looking, its bytes are kept all the same (`salon_card_locks.storage_key`). When the
   smaller model refuses to look, the bigger one's yes isn't enough. An answer HTTP 400 isn't a refusal to look (a wrong setting would lock every
   picture): it goes to our team as "no answer", without a link in the list.
@@ -2605,6 +2605,17 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 | `POST /admin/salon-checks/salons/{shopId}/landmark/take-off` `{landmark, note}` | "How to find us" isn't right: off, the owner is told, the same words can't come back (`salon_pages.landmark_off`). 409 `LANDMARK_CHANGED` |
 | `POST …/women-staff/{shopId}/hide` `{words}`, `/back`, `/take-off` `{note}` | 404 `SALON_NOT_FOUND`, 409 `WOMEN_STAFF_OVER` |
 
+### The load test on Neon before launch (Siddharth, after his re-check)
+
+On a Neon branch with 20,000 salons and 200,000 appointments, bookings running beside it; the test accounts' limits raised (100 list pages and 200 salon pages a day).
+
+- **A, single searches:** also "threading facial", "facial salon" and "haircut threading waxing". Pass: each under 250 ms alone. Once with `jit` on and once off; keep both numbers.
+- **B, list pages beside bookings:** a page keeps its place until its cards are made. When 503s pass 0.1%, look at how long that is before raising the 10 at once.
+- **D, 20 two-service searches a second:** at least 95% answered, the rest 503 with `Retry-After`; bookings as in B.
+- **E, V298 to V322** with one 6-second read of `appointments` in the middle: the job may fail once, and no write waits over 3.5 s.
+- **G, 15 minutes, two backends on one database:** 500 salons removed from the list of those live before, 100 public copies deleted. Pass: each put right once, no message twice,
+  and nobody who took his number back is on the list.
+
 ### Our work: photos (V305, V306)
 
 Up to 12 photos an owner shows of his salon's own work, each with a service, from the camera or the gallery. Customers get them as
@@ -2628,21 +2639,46 @@ salon's setup; their links are one read together with the page's other photos, a
   found the photo fine for that, it hides only on the word of somebody who booked there and was never wrong; another's is first on our list, and
   the photo hides itself after two hours if we haven't decided (`WorkPhotoAlerts`, every minute). `ME` and `UNDER_18` do too, unless our team put this photo back after the same was
   said of it, or found an earlier report of this person false: then our team looks first. `NOT_THEIRS` and `OTHER` never do. One report a
-  person and photo; a worse one takes its place. The owner is told what was said, never by whom.
+  person and photo; a worse one takes its place. Of `ME` the owner is told, never by whom. **Of nudity, a fake or
+  "under 18" he hears nothing until our team tells him** (the police may have to come first): he reads "being checked" (`CHECKING`; `told_for`, `quiet`).
 - **Our team** (`GET /admin/salon-checks/photos`, 403 `SUPPORT_ONLY`): the soonest due first (nudity 2 hours, under 18 and "This is me" a day,
   the others 7 days), 50 a page: `{photos: [{id, shopId, salonName, shopCode, serviceName, url, covered, state, check, refusal, reports: [{userId,
   name, reason, at, hid, falseBefore}], reply, repliedAt, since, dueBy}]}`. `covered`: no link, `POST …/{id}/show` gives it. `POST
   …/{id}/decide` `{decision, reason, falseReportsOf}`: `BACK`; `FALSE_REPORT` (back, and the next reports of those named wait for us; with one report
   the name may be left out); `OFF` with a reason, which
-  counts; `CANT_TELL` (stays off, no mark). 409 `PHOTO_OVER`. `GET …/taken-off`: the last 30 days, `BACK` undoes one. `POST …/{id}/lock`. `GET
+  counts; `CANT_TELL` (stays off, no mark). With `version`, the one the screen shows, a screen from before somebody else's decision is refused; `tellOwner: false` tells the
+  owner later, by `POST …/{id}/tell-owner`. 409 `PHOTO_OVER`. `GET …/taken-off`: the last 30 days, `BACK` undoes one. `POST …/{id}/lock`. `GET
   /admin/salon-checks/salons/{shopId}/photos`: one salon's. The super admins get an email within a minute, at any hour.
-- **A link** given before a photo was hidden works until it runs out, 30 minutes at most.
-- **What goes when:** one that was refused or taken off, 30 days after that decision, from storage too, also when he took it away or
-  the salon closed before; while he or a customer has something open about it, it stays until we decided. **One said to be nude, faked or of
+- **A link** given before a photo was hidden works until it runs out, 30 minutes at most; one that is taken off or locked: see below.
+- **What goes when:** one that was refused before anybody saw it, 30 days after that decision, from storage too, also when he took it away or
+  the salon closed before; one that was up and we took off, 180 days (below); while he or a customer has something open about it, it stays until we decided. **One said to be nude, faked or of
   somebody under 18 doesn't go when its owner removes it, leaves or closes the salon:** it is off his page, and stays with its file for our team
-  until we decided (`taken_at`, V318; `removedByOwner`); a decision counts as usual. One hidden for "This is me" and taken away: 30 days. A photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
-  was wrong with it, so that the same picture can't come back; what customers told us, 180 days after we decided, and with their account; all
+  until we decided (`taken_at`, V318; `removedByOwner`); a decision counts as usual. One hidden for "This is me" and taken away: 180 days, out of everybody's reach. **A service renamed to
+  one for children takes its photos off the page** (`SALON_WORK_PHOTO_KIDS`). A photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
+  was wrong with it, so that the same picture can't come back; what customers told us, 180 days after we decided, and with their account (a false one also when the photo is long gone: it still counts); all
   of it with the salon, or with an owner who leaves (the tick was his).
+
+### Where a photo's bytes are, and what ends them (V321, V322)
+
+| Photo | Kept (R2, and its row) | Shown or linked by | Copies | What ends it |
+| --- | --- | --- | --- | --- |
+| Work photo | `files` `WORK_PHOTO`, `shops/{salon}/work/…`; `salon_work_photos` | `GET /salons/{id}`, the owner's page, Salon checks, `GET /files/{id}/link` (owner). A link: 30 minutes at most, never cached | small one beside it (`-small.jpg`); public bucket for the web page (`public_photos`) | the owner takes it away, leaves or closes: its row at once, its bytes a year later. Refused before anybody saw it: 30 days. **Up, and taken off by us, or hidden for "This is me" and then taken away: 180 days** |
+| Outside, inside | `SHOP_PHOTO`; `shops`, `shop_photos` | the list, the salon's page, bookings, cards that show it, the owner's app, the team's pages. A link: up to 2 hours, each server keeps it up to an hour | small; public | replaced: the file stays with the salon until it closes, then a year. **Taken off by us: 180 days** |
+| Own card picture | `CARD_PHOTO`; `salon_cards` | the card in the customer's app, the owner's page, Salon cards. 30 minutes at most | public, for the card of the next visit | on no card any more: a year. Taken off by us: out of use at once, with the card for a year, then erased |
+| In a ticket or email | `TICKET_FILE` (nobody's salon); `ticket_message_files` | the ticket in both apps and the admin website, WhatsApp (sent once). Up to 2 hours, kept up to an hour | **not ours:** the email in the support Gmail, WhatsApp's own | 6 months after the ticket, or with the account; bytes a year later |
+| Owner, staff, video, documents | the same store | their own screens | none | not part of this: they have no "take off" and no lock. For one of those: suspend the salon |
+
+- **Kept out of use** (`files.locked` with `kept_until`; `FileRefs.keepAway`): what was up and our team took off. No call gives a link, to anybody: not the owner, not
+  us (409 `PHOTO_KEPT`), but for one while its owner's question about it is open, and that link dies with our answer. "Put back" works for 30 days without seeing it.
+  After 180 days (`Retention.EVIDENCE`; IT Rules 3(1)(g)) it erases itself, bytes too (`KeptPictures`, every hour), but never while something about it is open.
+- **Locked** (`salon_card_locks`, `files.locked` without an end): every photo our team can see, in any state, and any file in a ticket (`PictureLocks`). Only a
+  super admin ends it. One that was up then goes back to being kept, until its 180 days are over.
+- **Links given before are dead within about 20 seconds.** Storage honours a link until it runs out, whatever we do, so the bytes move to a new key
+  (`LockedFileMover`: copy, then the row, then the old object goes; a server that stops anywhere loses nothing). A picture a phone or browser already has can't be
+  reached: up to an hour there. The public copy goes with the next minute's round, and Cloudflare and browsers keep theirs 5 minutes more.
+- **Nothing wipes evidence early.** A closing, a hand-over, a deleted account, a clean-up and an older server all meet the database's own rule: a row with `locked`
+  isn't deleted, and bytes with a row aren't either. The photo's row in `salon_work_photos` goes with a closed salon; the file and its time stay.
+- One that its owner takes away without anybody having said anything keeps its last link for up to 30 minutes, as before.
 
 ### "Did you pay more?" (V307)
 
@@ -4237,13 +4273,14 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
   under the person's lock; deleting an account takes that lock too.
   "My requests" in older apps shares the day's messages and the calls a minute.
 - **A new email to support makes a ticket again (V316), and its sender gets one automatic reply** with the number and the day
-  (`TicketService.openByEmail`; round 2026-12 had made none). When Cloudflare proves the address (`dmarc=pass`), the reply has a copy of what
+  (`TicketService.openByEmail`; round 2026-12 had made none). When Cloudflare proves the address (`MailProof`: its result line is read part by part, and only a line of exactly the
+  shape we know, with one `dmarc=pass` for the domain in From and before anything the sender chose, counts), the reply has a copy of what
   they wrote: plain text, quoted, at most 2,000 letters, no subject, no name, no files, and no link that can be tapped
-  (`TicketEmails.unlinked`). Not proven: the number only, and the ticket stays "Not acknowledged" with the text to copy until our team has sent
-  it, so nobody can have us write to a stranger. A `dmarc=fail` gets nothing. **Never** to an automatic reply, a bounce, a list or newsletter, a no-reply
+  (`TicketEmails.unlinked`). Not proven: the number only, and the ticket stays "Not acknowledged" until our team has asked, with the
+  text given there, "Did you write to us?" (no word of theirs in it), so nobody can have us write to a stranger, by hand either. A `dmarc=fail` gets nothing. **Never** to an automatic reply, a bounce, a list or newsletter, a no-reply
   or notification address, one not sent to us in To or Cc, our own domain, or `SUPPORT_OWN_ADDRESSES`; and an unproven reply to one of our
   tickets makes none, so two robots can't go on. The reply says of itself that it is automatic (`Auto-Submitted`). In 24 hours at most 5 from one address (2 when it isn't
-  proven) and `SUPPORT_EMAIL_TICKETS_PER_DAY` (200) from everybody, counted under the helpdesk lock; past that an email is in the company inbox
+  proven), `SUPPORT_EMAIL_TICKETS_PER_DAY` (200) from everybody proven and 50 from all the others together (the super admins hear once a day when one is reached), counted under the helpdesk lock; past that an email is in the company inbox
   only. The setting at 0: as in round 2026-12.
 - **A reply to one of our emails** goes onto its ticket only from a proven sender who is the ticket's own
   person (`TicketService.joins`). For the rest **the copy in the company inbox is the only one**, and always for files of a new email:
@@ -4854,7 +4891,7 @@ Questions from **Need help** and the support chat in the customer and partner ap
   `HELPDESK_INBOUND_SECRET`; 403 `BAD_SIGNATURE` when missing, wrong or 5 minutes off). Auto-replies, bounces,
   newsletters and our own domain's emails are ignored; the same Message-ID from the same sender twice is one email.
   **A forged From is never trusted**: only when Cloudflare's own results header (the topmost
-  `ARC-Authentication-Results`/`Authentication-Results` from `mx.cloudflare.net`) says `dmarc=pass` is the sender's
+  `ARC-Authentication-Results`/`Authentication-Results` from `mx.cloudflare.net`) has its DMARC pass for that domain (`MailProof`) is the sender's
   account found by verified email (profile shown); otherwise the ticket is from an unknown sender, marked
   `senderVerified: false`, and the acknowledgement doesn't quote their words. A reply with `[CLZ-n]` in the subject
   from the ticket's address (or the account's current verified email) goes into that ticket and reopens it. **A person's other
@@ -5835,7 +5872,7 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
   website is unaffected and the apps can't turn notifications on.
 
-### The city-and-profile round (V298 to V320): in this order
+### The city-and-profile round (V298 to V322): in this order
 
 1. A Neon snapshot or branch, a quiet hour, one server.
 2. Two looks at the database, reading only. Did a salon ever pay for Pro (its ads leave the plan)? `SELECT shop_id, amount_paise, paid_at, test
@@ -5843,15 +5880,19 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
    Google's search: `SELECT shop_code, name, status, latitude, longitude FROM shops WHERE type = 'SALON' AND status <> 'CLOSED' ORDER BY
    shop_code;`: our team opens each on a map, asks the owner, and moves it on the admin website where it isn't the door. One live salon today.
 3. Google: `GOOGLE_ROUTES_KEY`, a key of its own, restricted to the Routes API, with the same caps as daily quotas in Google's console.
-4. The Migrate job. On "lock timeout" or "deadlock detected" run it again: nothing of the file that failed is left.
-5. The new backend. Wait for the first round of the price groups (45 s) and look for "The city list was wrong" in the log.
-6. Once, in Neon's SQL editor, beside the `statement_timeout` of the backend's role: `ALTER ROLE <DB_USER> SET jit = off;`. Compiling a statement took a
-   second in a search over 20,000 salons that itself takes 77 ms.
-7. Write to support@ from an address outside: one reply comes, with the number and your words.
+4. In Neon's SQL editor, beside the `statement_timeout` of the backend's role: `ALTER ROLE <DB_USER> SET jit = off;`. **Before the new backend starts:** it counts
+   only for connections opened later. Compiling a statement took a second in a search over 20,000 salons that itself takes 77 ms.
+5. The Migrate job. **No long report and no open SQL window on `appointments` meanwhile** (V314 waits 3 seconds for it, and a booking waits with it). On "lock timeout" or
+   "deadlock detected" run it again: nothing of the file that failed is left. V322 builds two indexes without a transaction; if it fails, run it again too.
+6. The new backend. Wait for the first round of the price groups (45 s) and look for "The city list was wrong" in the log.
+7. **Email, at once:** write to support@ from an address outside whose domain has DMARC (Gmail). One reply comes, with the number **and your words**. With the number only,
+   Cloudflare writes its line in another way than `MailProof` knows: nothing unsafe happens, but no reply by email goes onto its ticket. The log has "Support email not
+   proven … Shape: …"; open that email in the support Gmail, "Show original", take the line `ARC-Authentication-Results: i=1; mx.cloudflare.net; …`, put it into
+   `MailProofTest` and let the parser learn it. Then answer that reply once: it must land on the ticket.
 8. The apps and the websites' policy pages, then the policy versions, all with the same date: `POLICY_CUSTOMER_VERSION`,
    `POLICY_PARTNER_VERSION`, `POLICY_PUBLIC_NUMBER_VERSION` (and `POLICY_SALON_PAGE_VERSION` if it is empty). `POLICY_NUMBER_NEEDED_FROM`: at least 7
    days later, and not after the day the public can book.
-9. Going back: the apps first, then Railway's rollback to the image before with `MIGRATE_ON_START=false`. A revert on `main` works too: an older
+9. Going back. First: does a live salon have no outside photo because we took it off (the query at V320)? Approve its next photo, or put the safety net there (V320). Then the apps first, then Railway's rollback to the image before with `MIGRATE_ON_START=false`. A revert on `main` works too: an older
    version migrates this database (proven in CI). After going forward again the server puts right by itself which salons were live before the
    number rule (20 seconds after its start) and the work photos on the web page (within an hour).
 
@@ -6310,10 +6351,20 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 `salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
 a customer: it stays hidden), and removing it there takes it from our team's list.
 
+**V321, V322** (kept out of use; locks for every picture): two columns on `files` with constant defaults, three on `salon_card_locks`, three on the still empty
+`salon_work_photos`, and two partial indexes on `files` CONCURRENTLY (as V24). Rolled back, an older server treats a kept picture as locked: no link, no deleting, and
+nothing erases it until the new one runs again. Two things fail there: the field team's page of a salon whose locked or kept photo it compares with an older one, and putting back
+a card we took off (409 `PICTURE_LOCKED`).
+
 **V320** (a work photo told of by email, phone or chat): a new key, three columns and a check on the reports of work photos, still empty at go-live. No column for a
 salon's own photo taken off: `shops.shown_photo_file_id` is then `00000000-0000-0000-0000-000000000000`, no file. Rolled back, an older server answers an error for
 the page of such a salon until our team approves its next outside photo: before a rollback look for
 `SELECT shop_code FROM shops WHERE shown_photo_file_id = '00000000-0000-0000-0000-000000000000';`.
+It fails on the safe side: an empty column instead would make the older server show the photo we took off, or his unchecked next one. **The safety net**, when a rollback can't
+wait for that approval (Siddharth; the database takes such a row, tried; nobody reads it but the older server): put a neutral picture into the R2 bucket as
+`catalogue/no-photo.jpg`, then
+`INSERT INTO files (id, purpose, storage_key, content_type, size_bytes, sha256, created_at) VALUES ('00000000-0000-0000-0000-000000000000', 'CATALOGUE_PHOTO',
+'catalogue/no-photo.jpg', 'image/jpeg', <its size>, 'no-photo', now());`. Going forward again: `DELETE FROM files WHERE id = '00000000-0000-0000-0000-000000000000';`.
 
 **V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
 Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask

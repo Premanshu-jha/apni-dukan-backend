@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.domain.CardCheck.By;
+import in.apnidukan.salon.domain.CardCheck.LockedKind;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardCheckRules;
@@ -254,7 +255,7 @@ public class CardCheckJob {
 
     private void lock(Taken t, By by, CardRefusal reason, WhyLocked why) {
         if (verdicts.locked(t, by, reason, why)) {
-            budget.lockedEmail(CardCheck.LockedKind.CARD, why, t.check().picture());
+            budget.lockedEmail(LockedKind.CARD, why, t.check().picture());
         }
     }
 

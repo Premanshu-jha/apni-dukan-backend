@@ -2477,7 +2477,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 61.18 | Salons are renamed for years | Words nobody uses go at night | CLI `wordsNoSalon…` | OK-tested |
 | 61.19 | An older server approves a salon before the policy; deletes the copies of work photos | It has its days to answer; the copies come back | `NumberNoticesIntegrationTest` `aSalonAnOlder…`, `WebProfileIntegrationTest` `whatAnOlder…` | OK-tested |
 | 61.20 | `main` is reverted after this round | The older version migrates the newer database | `MigrationUpgradeIntegrationTest` `theVersionBefore…` | OK-tested |
-| 61.21 | An owner renames a service to "Kids haircut" after its photo is shown | The photo stays, with the new name | — | GAP (small: our team, reports) |
+| 61.21 | An owner renames a service to "Kids haircut" after its photo is shown; a photo is sent at that very moment | Its photos leave the page, he is told why and how many; one of the two sees the other | WPH `aServiceThatIsForChildrenNow…` | OK-tested |
 | 61.22 | INCONVENIENCE: a town's landline that begins like a mobile (0674, 080) | Marked "could be a mobile" for our team, who ask | — | INCONVENIENCE |
 | 61.23 | Redis is down | Photo reports, list pages and salon pages are let through without a count | read in the code | GAP (Siddharth's N6) |
 
@@ -2492,11 +2492,39 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 62.3 | A chat says "this isn't their work" | It stays until we decide, 7 days at most | WPH `whatIsNotUrgent…` | OK-tested |
 | 62.4 | Our team itself sees a bad photo; two of us tap; it was a mistake | Off with a reason, the owner told; the second is told somebody decided; back again | WPH `ourTeamTakesDown…` | OK-tested |
 | 62.5 | A bad outside or inside photo of a live salon | Gone at once, the salon stays open, the owner is asked for another; customers see the next one only when a person approved it | WPH `anOutsideAndAnInside…` | OK-tested |
-| 62.6 | A photo said to be nude comes at midnight and everybody sleeps | It is hidden at once (or after two hours); rings after 30, 60, 90, 120 minutes, then every 2 hours | WPH `nudeOrUnderAge…` | OK-tested |
+| 62.6 | A photo said to be nude comes at midnight and everybody sleeps; one of somebody under 18 | Hidden at once (or after two hours); rings after 30, 60, 90, 120 minutes, then every 2 hours. Under 18: once at night, and again at 8:00 | WPH `nudeOrUnderAge…`, `SalonPageTeamWorkTest` | OK-tested |
 | 62.7 | A customer writes that a miss isn't fair | Our team sees when "I can't find the salon" was sent, seen and answered, by whom, and whether it counts; the customer never does | CFI `ourTeamSees…` | OK-tested |
 | 62.8 | Our team takes the strike away; twice | The customer is told once; 404 | CFI `ourTeamSees…` | OK-tested |
 | 62.9 | A ticket nobody acknowledged for 23 hours; one open for 6 days and 20 hours | It rings once more, "Last call" | TNI `aPromiseComingUp…` | OK-tested |
 | 62.10 | A phone's or browser's own "do not disturb" | It doesn't ring there; we can't know | — | GAP (whoever is on call lets it through) |
 | 62.11 | A price note, "Did you pay more?", a reply about women staff | No ring; counted beside "Salon checks" | read | GAP (after the launch) |
-| 62.12 | A salon's own photo shows a child | Off at once; it can't be locked away as evidence from there | read | GAP (keep the ticket, tell the super admins) |
-| 62.13 | The older server runs again while a salon has no outside photo | An error on that salon's page until the next one is approved | README: the look before a rollback | GAP (small) |
+| 62.12 | A salon's own photo shows a child, on the page or waiting for us | "Lock it" there: off at once, evidence, and he can't choose it again | WPH `anOutsidePhotoIsLocked…` | OK-tested |
+| 62.13 | The older server runs again while a salon has no outside photo | An error on that salon's page until the next one is approved, or the safety net of the README (V320) is there. Settled: an empty column would show the photo we took off | README | GAP (small, settled) |
+
+## 63. Out of everybody's reach, and the second round of 26 Dec 2026 (V321, V322)
+
+`WPH`, `CFI`, `SPG`, `OPI` as above; `EMI` = `EmailToSupportIntegrationTest`, `HIT` = `HelpdeskIntegrationTest`, `NNI` = `NumberNoticesIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 63.1 | Somebody saved the link of a photo before we took it off | It opens nothing within about 20 seconds; the small copy neither. The owner, our team and `/files/{id}/link` get none | WPH `oneWeTookOffHasNoLink…` | OK-tested |
+| 63.2 | He writes that it was a mistake; we look; we were wrong | A link for our team only, dead with our answer; put back, the photo is there whole | WPH `oneWeTookOffHasNoLink…` | OK-tested |
+| 63.3 | He closes the salon the day after; a year of clean-ups | Kept 180 days all the same, then erased by itself; a locked one until a super admin | WPH `neitherClosing…` | OK-tested |
+| 63.4 | "Lock it" on a photo that is on, hidden, taken off, refused; twice; unlocked too early | Locked once each; unlocked it stays out of use until its 180 days are over | WPH `theLockWorks…` | OK-tested |
+| 63.5 | A photo said to be nude or of somebody under 18: what the owner sees | "Being checked", no message, until our team tells him; found fine, he never hears of it. "This is me": told at once | WPH `ofNudityAndUnder18…` | OK-tested |
+| 63.6 | A colleague says "Fine" while "Take it off" is open; two decide at the same moment | The older screen is refused; one of the two counts | WPH `aScreenFromBefore…` | OK-tested |
+| 63.7 | An outside photo we took off, never replaced, 180 days later | Erased; the salon has none and goes on | WPH `anOutsidePhotoWeTookOff…` | OK-tested |
+| 63.8 | A picture in a chat nobody may see; the ticket and the account end | Opens for nobody, on the Locked list with the ticket's number; stays | HIT `aLockedFile…` | OK-tested |
+| 63.9 | The same picture came by email or WhatsApp | The copy in Gmail and on WhatsApp isn't ours to lock | the admin sheet says so | GAP (by hand, the procedure) |
+| 63.10 | A phone or browser that has the picture already | Up to an hour there; the web page's copy up to about 6 minutes | read | INCONVENIENCE (can't be reached) |
+| 63.11 | A server stops in the middle of moving a locked picture | The picture is under the key its row says; what is left over is deleted later | read | OK-untested |
+| 63.12 | A forged email whose sender's name says `dmarc=pass`, quoted, with ";" in it, or closing a bracket | Not proven: number only, no ticket joined, no words sent; with a failed check nothing at all | `MailProofTest`, EMI `whatTheSenderPuts…` | OK-tested |
+| 63.13 | Cloudflare writes its line in another way than we know | Nobody is proven; the log has the shape; the first real mail at go-live shows it | README, step 7 | GAP (needs a real line) |
+| 63.14 | 200 invented addresses write in a day | 50 tickets at most; proven people always have room; the super admins hear once | EMI `unprovenAddresses…` | OK-tested |
+| 63.15 | The acknowledgement by hand to an address that isn't proven | "Did you write to us?" with the number, none of the words | EMI `aProvenAccountGets…` | OK-tested |
+| 63.16 | He writes a man's name over hers on a profile shown as "Woman" | The tick ends, the answer says so; only capitals changed: nothing. Bookings of customers who chose her stay as they are | SPG `anotherName…` | OK-tested |
+| 63.17 | A support person works in the salon it is about | 403 `OWN_SHOP` on every decision; reading works | WPH `nobodyDecides…` | OK-tested |
+| 63.18 | An owner's number was taken off; the job for those live before runs, also at that moment | Bookings stay stopped until he chooses one | NNI `whoTookHisNumber…` | OK-tested |
+| 63.19 | Our team takes a strike away from somebody who had tapped "I can't find the salon" | The booking doesn't say "counts as missed" any more | CFI `ourTeamSees…` | OK-tested |
+| 63.20 | Moved to a later time with that button, then the ticket; then cancelled a day ahead | The ticket says when and for which time they tapped; the booking still says the cancel was late | CFI `movedLate…` | OK-tested |
+| 63.21 | Somebody's false report, and the owner removes the photo | It counts for its 180 days | WPH `aFalseReport…` | OK-tested |
