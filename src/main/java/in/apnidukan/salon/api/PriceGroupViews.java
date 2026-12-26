@@ -23,6 +23,7 @@ public final class PriceGroupViews {
      * @param counted       its services that count, each with its range
      * @param next          where it is going if the prices stay; null: nowhere
      * @param missing       common services that count for its kind and it doesn't have, as our service list names them
+     * @param fromPrices    common services it has only with a "from" price, which doesn't count: with one fixed price each would
      * @param bridalOnly    it has no group, no common service, and something for weddings: customers find it by searching
      * @param correctsUntil until then the group follows a changed price at once; null: that is over, or the salon isn't live
      * @param levelsGone    show the "Levels are gone" card, until POST /salon/price-group/levels-gone-seen
@@ -30,17 +31,22 @@ public final class PriceGroupViews {
      * @param note          what the owner last told us about it; null: nothing
      */
     public record PriceGroupView(PriceGroup now, boolean live, List<CountedService> counted, Next next, List<String> missing,
-                                 boolean bridalOnly, Instant correctsUntil, boolean levelsGone,
+                                 List<FromService> fromPrices, boolean bridalOnly, Instant correctsUntil, boolean levelsGone,
                                  List<PriceSuggestion> suggestions, NoteView note) {
         public PriceGroupView {
             counted = List.copyOf(counted);
             missing = List.copyOf(missing);
+            fromPrices = List.copyOf(fromPrices);
             suggestions = List.copyOf(suggestions);
         }
     }
 
+    /** @param pricePaise where it starts */
+    public record FromService(UUID serviceId, String serviceName, long pricePaise) {
+    }
+
     /**
-     * @param priceIsFrom counted by its starting price
+     * @param priceIsFrom always false: a "from" price doesn't count ({@code fromPrices})
      * @param group       the group this price alone would give
      */
     public record CountedService(UUID serviceId, String serviceName, long pricePaise, boolean priceIsFrom, PriceGroup group,

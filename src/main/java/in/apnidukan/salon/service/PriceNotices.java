@@ -59,13 +59,19 @@ class PriceNotices {
     /**
      * The group moved after its 30 days, whenever the job's round was: from 9 AM to 9 PM, or at the next 9 AM.
      * @param to       null: none any more
+     * @param from     a common service with a "from" price, which doesn't count; null: none
      * @param byPrices his new prices moved it; else the salon's kind or our ranges
      */
-    void moved(UUID shopId, String salon, PriceGroup to, boolean byPrices, Instant now) {
+    void moved(UUID shopId, String salon, PriceGroup to, String from, boolean byPrices, Instant now) {
         String title;
         String body;
         Text text;
-        if (to == null) {
+        if (to == null && from != null) {
+            title = "Your salon has no price group now";
+            body = "Prices with “from” don't count for it. Give " + from + " one fixed price, and customers can find you by price too. They "
+                    + "still find you under All.";
+            text = Text.of("SALON_GROUP_MOVED_FROM", Map.of("service", from));
+        } else if (to == null) {
             title = "Your salon has no price group now";
             body = salon + " has too few of the common services for one. Customers still find it under All. Add one more with its price, and it "
                     + "has a group again.";

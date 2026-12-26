@@ -10,6 +10,7 @@ import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.text.TextCleaner.TextField;
 import in.apnidukan.salon.api.PriceGroupViews.AskedPrice;
 import in.apnidukan.salon.api.PriceGroupViews.CountedService;
+import in.apnidukan.salon.api.PriceGroupViews.FromService;
 import in.apnidukan.salon.api.PriceGroupViews.HistoryLine;
 import in.apnidukan.salon.api.PriceGroupViews.Next;
 import in.apnidukan.salon.api.PriceGroupViews.NoteView;
@@ -172,7 +173,8 @@ public class PriceGroupDesk {
         Instant corrects = salon.live() && state != null && now.isBefore(state.followsUntil()) ? state.followsUntil() : null;
         return new PriceGroupView(group, salon.live(), counted, next,
                 result.missing().stream().map(CommonService::inOurList).toList(),
-                group == null && counted.isEmpty() && store.bridal(salon.id()), corrects,
+                result.from().stream().map(p -> new FromService(p.serviceId(), p.name(), p.paise())).toList(),
+                group == null && counted.isEmpty() && result.from().isEmpty() && store.bridal(salon.id()), corrects,
                 salon.live() && state != null && state.levelCard(),
                 store.suggestions(salon.id(), HISTORY).stream().filter(Suggestion::open).map(s -> new PriceSuggestion(s.id(),
                         s.serviceId(), s.serviceName(), s.oldPaise(), s.newPaise())).toList(),

@@ -50,6 +50,24 @@ class PriceGroupRuleTest {
         return PriceGroupRule.of(kind, List.of(priced(name, rupees)), HYDERABAD).counted().get(0).group();
     }
 
+    /** Nikhil's S9: "Haircut from ₹99" that costs ₹600 buys no group. */
+    @Test
+    void aFromPriceDoesntCountAndIsNotMissingEither() {
+        Priced from = new Priced(UUID.randomUUID(), "Haircut", 99_00, true, 30);
+        PriceGroupRule.Result r = PriceGroupRule.of(MENS_SALON, List.of(from), HYDERABAD);
+        assertThat(r.group()).isNull();
+        assertThat(r.counted()).isEmpty();
+        assertThat(r.from()).containsExactly(from);
+        assertThat(r.missing()).containsExactly(CommonService.BEARD_TRIM, CommonService.FACIAL);
+
+        PriceGroupRule.Result two = PriceGroupRule.of(MENS_SALON, List.of(from, priced("Beard trim", 300), priced("Facial", 3000)), HYDERABAD);
+        assertThat(two.group()).as("of the fixed ones").isEqualTo(HIGHER);
+        assertThat(two.from()).containsExactly(from);
+        // One fixed price of the same service is enough: nothing to tell him
+        assertThat(PriceGroupRule.of(BEAUTY_PARLOUR, List.of(new Priced(UUID.randomUUID(), "Threading", 30_00, true, 15),
+                priced("Eyebrow threading", 120)), HYDERABAD).from()).isEmpty();
+    }
+
     @Test
     void theMiddleGroupAndTheLowerOfTwo() {
         assertThat(of(MENS_SALON, "Haircut", 150, "Beard trim", 200, "Facial", 3000).group()).isEqualTo(MID);

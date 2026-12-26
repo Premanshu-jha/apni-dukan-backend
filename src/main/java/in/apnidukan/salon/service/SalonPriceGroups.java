@@ -3,7 +3,9 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.salon.domain.CommonService;
 import in.apnidukan.salon.domain.PriceGroupRule;
+import in.apnidukan.salon.domain.PriceGroupRule.Priced;
 import in.apnidukan.salon.domain.PriceGroupRule.Range;
+import in.apnidukan.salon.domain.PriceGroupRule.Result;
 import in.apnidukan.salon.domain.PriceGroupState;
 import in.apnidukan.salon.domain.PriceGroupState.Change;
 import in.apnidukan.salon.domain.PriceGroupState.Step;
@@ -62,7 +64,8 @@ public class SalonPriceGroups {
         }
         Instant now = moment(clock);
         Map<CommonService, Range> ranges = store.ranges(salon.cityId());
-        PriceGroup says = PriceGroupRule.of(salon.kind(), store.prices(shopId), ranges).group();
+        Result result = PriceGroupRule.of(salon.kind(), store.prices(shopId), ranges);
+        PriceGroup says = result.group();
         PriceGroupState had = store.state(shopId).orElse(null);
         Step step;
         if (had == null) {
@@ -81,7 +84,7 @@ public class SalonPriceGroups {
                     now));
         }
         if (step.change() == Change.MOVED && had != null) {
-            notices.moved(shopId, salon.name(), step.state().group(), byPrices(shopId, salon, says, ranges, had, now), now);
+            notices.moved(shopId, salon.name(), step.state().group(), result.from().stream().findFirst().map(Priced::name).orElse(null), byPrices(shopId, salon, says, ranges, had, now), now);
         }
         return step.change();
     }

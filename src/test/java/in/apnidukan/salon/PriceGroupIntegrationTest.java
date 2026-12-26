@@ -229,6 +229,43 @@ class PriceGroupIntegrationTest {
         assertThat(sendAt()).isEqualTo("2027-03-09T03:30:00Z");
     }
 
+    /** Nikhil's S9: he reads the day, and why; the group stays until then; a fixed price ends it. */
+    @Test
+    void aPriceThatBecomesAFromPriceTakesTheGroupInThirtyDays() {
+        approve();
+        CLOCK.advance(Duration.ofDays(40));
+        from(haircut(), true);
+        Object his = mine();
+        Map<String, Object> toNone = new HashMap<>();
+        toNone.put("group", null);
+        toNone.put("on", "2027-03-08");
+        assertThat(field(his, "now")).isEqualTo("POCKET");
+        assertThat(field(his, "next")).isEqualTo(toNone);
+        assertThat((List<?>) field(his, "counted")).noneMatch(c -> haircut().toString().equals(field(c, "serviceId")));
+        Object left = ((List<?>) field(his, "fromPrices")).get(0);
+        assertThat(field(left, "serviceName")).isEqualTo("Haircut");
+        assertThat(field(his, "missing")).asString().doesNotContain("Haircut");
+        assertThat(listed()).isEqualTo("POCKET");
+        from(haircut(), false);
+        assertThat(field(mine(), "next")).as("fixed again").isNull();
+        assertThat((List<?>) field(mine(), "fromPrices")).isEmpty();
+
+        from(haircut(), true);
+        CLOCK.advance(Duration.ofDays(31));
+        assertThat(job.runOnce()).isEqualTo(1);
+        assertThat(listed()).isNull();
+        assertThat(told("SALON_PRICE_GROUP_MOVED")).containsExactly("Your salon has no price group now|Prices with “from” don't count for it. "
+                + "Give Haircut one fixed price, and customers can find you by price too. They still find you under All.");
+        from(haircut(), false);
+        assertThat(listed()).as("back at once").isEqualTo("POCKET");
+    }
+
+    private void from(UUID service, boolean from) {
+        Long version = jdbc.queryForObject("SELECT version FROM salon_services WHERE id = ?", Long.class, service);
+        Reply r = patch("/salon/services/" + service, Map.of("version", version, "priceIsFrom", from), owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+    }
+
     @Test
     void movedByOurRangesTheOwnerIsToldThatAndNotHisPrices() {
         approve();

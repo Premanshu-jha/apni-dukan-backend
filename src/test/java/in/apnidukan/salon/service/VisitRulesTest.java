@@ -215,6 +215,15 @@ class VisitRulesTest {
         }
     }
 
+    /** We never tick "from" beforehand for a service that a price group comes from: a "from" price doesn't count for it. */
+    @Test
+    void noServiceThatCountsForAPriceGroupIsSuggestedWithAFromPrice() {
+        for (in.apnidukan.common.context.SalonCategory kind : in.apnidukan.common.context.SalonCategory.values()) {
+            assertThat(ServiceCatalog.forKind(kind)).filteredOn(s -> in.apnidukan.salon.domain.CommonService.recognise(s.name(),
+                    s.durationMinutes(), kind).isPresent()).isNotEmpty().noneMatch(s -> s.priceIsFrom());
+        }
+    }
+
     @Test
     void theCatalogSuggestsSensibleTimesAndIntervals() {
         assertThat(ServiceCatalog.SERVICES).isNotEmpty();
