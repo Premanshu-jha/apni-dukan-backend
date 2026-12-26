@@ -120,7 +120,8 @@ public class ShopPhotos {
     void changed(Shop shop, PhotoKind kind, UUID fileId, Boolean fromCamera, Instant now) {
         boolean approved = kind != PhotoKind.VIDEO && review.lastApproved(shop.getId())
                 .filter(a -> fileId.equals(kind == PhotoKind.OWNER ? a.ownerPhotoFileId() : a.shopPhotoFileId())).isPresent();
-        // Back to the one our team approved last: nothing new to look at
+        // Back to the one our team approved last: nothing new to look at. Unless we took it off since: a person looks at whatever comes next
+        approved &= kind != PhotoKind.FRONT || shop.customerPhotoFileId() != null;
         store.put(shop.getId(), kind, fileId, 0, approved ? PhotoState.OK : PhotoState.CHECKING, fromCamera, now);
         store.notInUse(shop.getId(), kind, List.of(fileId));
         store.dropReplaced(shop.getId(), kind);

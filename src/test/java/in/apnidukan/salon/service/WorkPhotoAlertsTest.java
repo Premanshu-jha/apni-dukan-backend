@@ -33,7 +33,8 @@ class WorkPhotoAlertsTest {
     private final TeamEmails emails = mock(TeamEmails.class);
     private final WorkPhotoAlerts alerts = new WorkPhotoAlerts(photos, mock(WorkPhotoReports.class), emails, mock(JobLeases.class),
             Clock.fixed(NOW, ZoneOffset.UTC), true);
-    private final List<Report> one = List.of(new Report(UUID.randomUUID(), UUID.randomUUID(), PhotoReport.UNDER_18, true, NOW, false));
+    private final List<Report> one = List.of(new Report(UUID.randomUUID(), UUID.randomUUID(), PhotoReport.UNDER_18, true, NOW, false,
+            WorkPhotoStore.How.APP, null));
 
     @Test
     void aReportIsToldOnlyAfterItsEmailWent() {

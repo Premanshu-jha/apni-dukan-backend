@@ -438,6 +438,13 @@ public class SalonNotices {
         }).toList());
     }
 
+    /** Our team took a strike away; why is between us and them. */
+    public void strikeRemoved(Appointment a, ShopCard salon, Instant now) {
+        notifications.queue(new Notice(a.customerId(), "STRIKE_REMOVED", a.id(), now, "It doesn't count any more", "We looked at your booking at "
+                + salon.name() + " on " + DAY_TIME.format(a.startsAt()) + ". It doesn't count as missed or cancelled late.", url(a), Map.of())
+                .in("STRIKE_REMOVED", Map.of("salon", salon.name(), "when", new DayTime(a.startsAt()))));
+    }
+
     /** Someone left the salon or lost their sign-in: their salon messages go. */
     public void forgetSalonMessages(UUID userId) {
         notifications.forgetSalonMessages(userId);

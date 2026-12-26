@@ -2,6 +2,7 @@ package in.apnidukan.shops.domain;
 
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.SalonLevel;
+import in.apnidukan.common.context.ShopDirectory;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -376,7 +377,13 @@ public class Shop {
 
     /** The front photo customers see: the newest one a person approved; a kirana's is its photo, as before. */
     public UUID customerPhotoFileId() {
-        return type == ShopType.SALON && shownPhotoFileId != null ? shownPhotoFileId : shopPhotoFileId;
+        UUID photo = type == ShopType.SALON && shownPhotoFileId != null ? shownPhotoFileId : shopPhotoFileId;
+        return ShopDirectory.NO_PHOTO.equals(photo) ? null : photo;
+    }
+
+    /** Our team took the one customers saw off: none, until a person approves the next. */
+    public void showNoPhoto() {
+        this.shownPhotoFileId = ShopDirectory.NO_PHOTO;
     }
 
     /** Customers see this front photo from now on, whatever the owner adds. */

@@ -3,6 +3,7 @@ package in.apnidukan.salon.api;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.PhotoReport;
+import in.apnidukan.salon.repo.WorkPhotoStore.How;
 import in.apnidukan.salon.repo.WorkPhotoStore.State;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -103,8 +104,16 @@ public final class WorkPhotoViews {
         }
     }
 
-    /** @param falseBefore we found an earlier report of this person false */
-    public record PhotoReportView(UUID userId, String name, PhotoReport reason, Instant at, boolean hid, boolean falseBefore) {
+    /**
+     * @param userId      null, as the name, for one that didn't come in the app
+     * @param falseBefore we found an earlier report of this person false
+     */
+    public record PhotoReportView(UUID userId, String name, PhotoReport reason, Instant at, boolean hid, boolean falseBefore, How how,
+                                  String note) {
+    }
+
+    /** @param at when they told us; null: now. @param note a ticket's number, never a name */
+    public record ToldUs(@NotNull PhotoReport reason, @NotNull How how, Instant at, @Size(max = 300) String note) {
     }
 
     /** What our team does with a photo. */

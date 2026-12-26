@@ -37,6 +37,9 @@ public class TicketTeamWork implements TeamWork {
     static final String DUE = "TEAM_TICKET_DUE";
     /** An acknowledgement still to be sent is told this long before its 24 hours run out. */
     static final Duration BEFORE_ACKNOWLEDGE = Duration.ofHours(4);
+    /** And told once more so long before: the last moment to keep the promise. */
+    static final Duration LAST_ACKNOWLEDGE = Duration.ofHours(1);
+    static final Duration LAST_DUE = Duration.ofHours(4);
     /** Read up to nothing: told only to someone who wasn't told about this ticket at all. */
     private static final long NEVER_TOLD = -1;
     private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
@@ -98,13 +101,20 @@ public class TicketTeamWork implements TeamWork {
         }
         Instant acknowledgeBy = t.dueFrom().plus(TicketService.ACK_WITHIN);
         if (t.notAcknowledged() && !now.isBefore(acknowledgeBy.minus(BEFORE_ACKNOWLEDGE))) {
-            out.add(once(userId, ACKNOWLEDGE, t, t.dueFrom(), "Tell them we have it", "Ticket " + label
+            boolean last = !now.isBefore(acknowledgeBy.minus(LAST_ACKNOWLEDGE));
+            out.add(once(userId, ACKNOWLEDGE, t, since(t, last), last ? "Last call: tell them we have it" : "Tell them we have it", "Ticket " + label
                     + " must be acknowledged by " + TIME.format(acknowledgeBy) + "." + nobody));
         }
         if (!now.isBefore(t.dueFrom().plus(Duration.ofDays(TicketService.DUE_SOON_DAYS)))) {
-            out.add(once(userId, DUE, t, t.dueFrom(), "A ticket is due", "Ticket " + label + " was promised by "
+            boolean last = !now.isBefore(t.dueFrom().plus(Duration.ofDays(TicketService.DUE_DAYS)).minus(LAST_DUE));
+            out.add(once(userId, DUE, t, since(t, last), last ? "Last call: a ticket is due" : "A ticket is due", "Ticket " + label + " was promised by "
                     + DAY.format(t.dueFrom().plus(Duration.ofDays(TicketService.DUE_DAYS))) + "." + nobody));
         }
+    }
+
+    /** The last call has a mark just after the first one's, so that it is told once more. */
+    private static Instant since(Waiting t, boolean last) {
+        return last ? t.dueFrom().plusMillis(1) : t.dueFrom();
     }
 
     /** Told once for each time it starts (a ticket opened again starts again). */

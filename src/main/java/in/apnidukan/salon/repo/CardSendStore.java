@@ -1,5 +1,6 @@
 package in.apnidukan.salon.repo;
 
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.salon.domain.CardDid;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
@@ -80,7 +81,7 @@ public class CardSendStore {
                         + "c.taken_off_at IS NULL AND c.hidden_at IS NULL AND c.ended_at IS NULL AND c.check_state = 'OK' "
                         + "AND s.status = 'APPROVED' AND NOT " + CardHideStore.TOLD_US + " "
                         + "AND " + SalonOwnCardStore.BY_ITS_OWNER + " AS available, "
-                        + "CASE WHEN d.photo_file_id = COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "
+                        + "CASE WHEN d.photo_file_id = " + ShopDirectory.FRONT_PHOTO + " "
                         + "OR EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = d.photo_file_id "
                         + "AND p.kind = 'INSIDE' AND p.shown) OR (c.design = 0 AND c.photo_file_id = d.photo_file_id) "
                         + "THEN d.photo_file_id END AS photo "

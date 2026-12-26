@@ -41,7 +41,7 @@ public class ShopDirectoryService implements ShopDirectory {
      */
     private static final String POINT = "WITH p AS (SELECT ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography AS g) ";
     private static final String CARD = "SELECT s.id, s.name, s.address_line, s.area, s.city, s.pincode, s.latitude, "
-            + "s.longitude, s.status, s.type, COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) AS photo_file_id, "
+            + "s.longitude, s.status, s.type, " + ShopDirectory.FRONT_PHOTO + " AS photo_file_id, "
             + "s.category, s.level, CASE WHEN s.level IN ('CITY_BRAND', 'BIG_BRAND') THEN (SELECT b.name FROM brands b "
             + "WHERE b.id = s.brand_id) END AS brand_name, ST_Distance(s.location, p.g, false) AS metres FROM shops s, p ";
     private static final String NEAR = "WHERE s.status = 'APPROVED' AND s.type = ? "

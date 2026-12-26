@@ -567,7 +567,157 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(CapturingSenders.LAST_EMAIL).as("once").isEmpty();
         List<TeamWork.Item> items = teamWork.waiting(new TeamWork.Team(Set.of(boss, support, owner), Set.of(boss)), CLOCK.instant());
         assertThat(items).extracting(TeamWork.Item::userId).containsExactlyInAnyOrder(boss, support);
-        assertThat(items.get(0).kind()).isEqualTo("TEAM_PHOTO_REPORTED");
+        assertThat(items.get(0).kind()).isEqualTo("TEAM_PHOTO_URGENT");
+    }
+
+    // ---------- told us in another way, and what rings (Deepak's D1 and D2) ----------
+
+    /** A mail, a call or a chat about a photo: off at once, kept without a name, due from when they told us. */
+    @Test
+    void whatCameByEmailTakesThePhotoOffAtOnceAndTheTimeRunsFromThen() throws IOException {
+        UUID one = on(1);
+        String path = "/admin/salon-checks/photos/" + one + "/told";
+        Map<String, Object> mail = map("reason", "NUDITY_OR_FAKE", "how", "EMAIL", "at", NOW.minusSeconds(3600).toString(), "note", "CLZ-1042");
+        assertThat(post(path, mail, owner).status()).isEqualTo(403);
+        assertThat(post(path, map("reason", "OTHER", "how", "APP"), support).status()).isEqualTo(400);
+        assertThat(post(path, map("reason", "OTHER", "how", "CHAT", "at", NOW.plusSeconds(60).toString()), support).status()).isEqualTo(400);
+        assertThat(post(path, map("reason", "OTHER", "how", "CHAT", "at", NOW.minus(Duration.ofDays(8)).toString()), support).status())
+                .isEqualTo(400);
+        Object listed = ((List<?>) field(ok(post(path, mail, support)), "photos")).get(0);
+        assertThat(shown()).isEmpty();
+        assertThat(field(listed, "state")).isEqualTo("HIDDEN");
+        assertThat(field(listed, "dueBy")).as("two hours from the mail").isEqualTo(NOW.plusSeconds(3600).toString());
+        Object report = ((List<?>) field(listed, "reports")).get(0);
+        assertThat(field(report, "how")).isEqualTo("EMAIL");
+        assertThat(field(report, "note")).isEqualTo("CLZ-1042");
+        assertThat(field(report, "userId")).isNull();
+        assertThat(field(report, "name")).isNull();
+        assertThat(told(owner)).filteredOn(t -> t.startsWith("SALON_WORK_PHOTO_HIDDEN|")).hasSize(1);
+
+        ok(post(path, mail, support));   // twice: once
+        assertThat(count("salon_work_photo_reports")).isEqualTo(1);
+        assertThat(count("salon_page_decisions WHERE decision = 'TOLD' AND note = 'EMAIL: NUDITY_OR_FAKE'")).isEqualTo(1);
+        CapturingSenders.LAST_EMAIL.clear();
+        alerts.email();
+        assertThat(CapturingSenders.LAST_EMAIL).as("our team wrote it down itself").isEmpty();
+
+        ok(tell(asha, one, "NUDITY_OR_FAKE"));   // beside one from the app: only she can be named as wrong
+        ok(post("/admin/salon-checks/photos/" + one + "/decide", map("decision", "FALSE_REPORT"), support));
+        assertThat(count("salon_work_photo_reports WHERE was_false")).isEqualTo(1);
+        assertThat(ids(shown())).containsExactly(one);
+        ok(post(path, map("reason", "NUDITY_OR_FAKE", "how", "PHONE"), support));
+        assertThat(shown()).as("also one we found fine: a person of our team says so").isEmpty();
+        decide(one, "OFF", "SEXUAL");
+        assertThat(post(path, mail, support).code()).isEqualTo("PHOTO_OVER");
+    }
+
+    @Test
+    void whatIsNotUrgentWaitsForTheDecision() throws IOException {
+        UUID one = on(1);
+        ok(post("/admin/salon-checks/photos/" + one + "/told", map("reason", "NOT_THEIRS", "how", "CHAT"), support));
+        assertThat(ids(shown())).containsExactly(one);
+        assertThat(field(team().get(0), "dueBy")).isEqualTo(NOW.plus(Duration.ofDays(7)).toString());
+    }
+
+    @Test
+    void ourTeamTakesDownAPhotoNobodyToldUsOf() throws IOException {
+        UUID one = on(1);
+        assertThat(post("/admin/salon-checks/photos/" + one + "/decide", map("decision", "OFF"), support).status()).as("why?").isEqualTo(400);
+        assertThat(post("/admin/salon-checks/photos/" + one + "/decide", map("decision", "BACK"), support).code()).isEqualTo("PHOTO_OVER");
+        decide(one, "OFF", "UNDER_18");
+        assertThat(shown()).isEmpty();
+        assertThat(told(owner)).last().asString().startsWith("SALON_WORK_PHOTO_REFUSED|");
+        assertThat(post("/admin/salon-checks/photos/" + one + "/decide", map("decision", "OFF", "reason", "OTHER"), support).code())
+                .isEqualTo("PHOTO_OVER");
+        decide(one, "BACK", null);
+        assertThat(ids(shown())).containsExactly(one);
+    }
+
+    @Test
+    void nudeOrUnderAgeRingsAgainUntilSomebodyDecided() throws IOException {
+        UUID one = on(1);
+        ok(tell(asha, one, "NUDITY_OR_FAKE"));
+        TeamWork.Item first = ring();
+        assertThat(first.title()).isEqualTo("Nude or faked: decide by 2:00 PM");
+        CLOCK.advance(Duration.ofMinutes(29));
+        assertThat(ring().mark()).isEqualTo(first.mark());
+        long last = first.mark();
+        for (int minutes : new int[] {30, 60, 90, 120, 240, 360, 600, 840}) {   // to 2 in the night
+            CLOCK.set(NOW.plus(Duration.ofMinutes(minutes)));
+            TeamWork.Item next = ring();
+            assertThat(next.mark()).as(minutes + " minutes").isGreaterThan(last);
+            assertThat(last).as("told before, and told again").isLessThanOrEqualTo(next.readUpTo());
+            last = next.mark();
+        }
+        assertThat(ring().title()).isEqualTo("Nude or faked: late since 2:00 PM");
+        // Told of an earlier mail meanwhile: never quieter for it
+        ok(post("/admin/salon-checks/photos/" + one + "/told", map("reason", "NUDITY_OR_FAKE", "how", "EMAIL", "at",
+                NOW.minusSeconds(60).toString()), support));
+        CLOCK.advance(Duration.ofMinutes(120));
+        assertThat(ring().mark()).isGreaterThan(last);
+        decide(one, "BACK", null);
+        assertThat(rings()).isEmpty();
+
+        ok(tell(person(), one, "UNDER_18"));
+        assertThat(ring().title()).isEqualTo("Someone under 18 in a photo? Look now");
+        decide(one, "BACK", null);
+        ok(tell(person(), one, "NOT_THEIRS"));
+        assertThat(ring().kind()).isEqualTo("TEAM_PHOTO_REPORTED");
+    }
+
+    private List<TeamWork.Item> rings() {
+        return teamWork.waiting(new TeamWork.Team(Set.of(support), Set.of()), CLOCK.instant());
+    }
+
+    private TeamWork.Item ring() {
+        assertThat(rings()).hasSize(1);
+        return rings().get(0);
+    }
+
+    // ---------- the salon's own photos ----------
+
+    @Test
+    void anOutsideAndAnInsidePhotoGoAtOnceAndTheSalonStaysOpen() throws IOException {
+        List<UUID> files = new ArrayList<>();
+        for (int i = 1; i <= 3; i++) {
+            files.add(UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, TestPictures.jpeg(i))), "id")));
+        }
+        UUID front = files.get(0);
+        jdbc.update("UPDATE shops SET shop_photo_file_id = ?, shown_photo_file_id = ? WHERE id = ?", front, front, salon);
+        for (int i = 1; i < 3; i++) {
+            jdbc.update("INSERT INTO shop_photos (shop_id, kind, file_id, position, state, in_use, shown, added_at) VALUES (?, 'INSIDE', ?, ?, "
+                    + "'OK', true, true, now())", salon, files.get(i), i);
+        }
+        String path = "/admin/salon-checks/salons/" + salon + "/shop-photos";
+        Map<String, Object> why = map("reason", "NOT_ALLOWED", "note", "Mail, CLZ-1042");
+        assertThat(get(path, owner).status()).isEqualTo(403);
+        assertThat(post(path + "/" + front + "/take-off", why, owner).status()).isEqualTo(403);
+        assertThat(shopPhotos(ok(get(path, support)))).containsExactly("FRONT " + front, "INSIDE " + files.get(1), "INSIDE " + files.get(2));
+
+        assertThat(shopPhotos(ok(post(path + "/" + front + "/take-off", why, support)))).containsExactly("INSIDE " + files.get(1),
+                "INSIDE " + files.get(2));
+        assertThat(shopPhotos(ok(post(path + "/" + files.get(1) + "/take-off", why, support)))).containsExactly("INSIDE " + files.get(2));
+        assertThat(post(path + "/" + front + "/take-off", why, support).code()).isEqualTo("PHOTO_OVER");
+        Object page = ok(get("/salons/" + salon, asha));
+        assertThat(field(page, "photoUrl")).isNull();
+        assertThat((List<?>) field(page, "insidePhotoUrls")).hasSize(1);
+        ok(get("/salons?lat=17.4650&lng=78.3640", asha));
+        assertThat(jdbc.queryForObject("SELECT status FROM shops WHERE id = ?", String.class, salon)).isEqualTo("APPROVED");
+        assertThat(count("shop_photos WHERE state = 'SENT_BACK' AND reasons = '{NOT_ALLOWED}' AND NOT shown")).isEqualTo(2);
+        assertThat(told(owner)).filteredOn(t -> t.startsWith("SALON_PHOTO_TAKEN_OFF|We took a photo of your salon down|")).isNotEmpty();
+        assertThat(count("salon_page_decisions WHERE about = 'SHOP_PHOTO'")).isEqualTo(2);
+
+        // His next one waits for a person: customers don't see it before
+        UUID next = UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, TestPictures.jpeg(4))), "id"));
+        TestData.unlockEditing(jdbc, redis);
+        ok(put("/shops/me/photos", map("version", jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Long.class, salon),
+                "shopPhotoFileId", next), owner));
+        assertThat(field(ok(get("/salons/" + salon, asha)), "photoUrl")).isNull();
+        assertThat(shopPhotos(ok(get(path, support)))).containsExactly("INSIDE " + files.get(2));
+    }
+
+    private static List<String> shopPhotos(Object list) {
+        return ((List<?>) list).stream().map(p -> field(p, "kind") + " " + field(p, "id")).toList();
     }
 
     // ---------- the end ----------

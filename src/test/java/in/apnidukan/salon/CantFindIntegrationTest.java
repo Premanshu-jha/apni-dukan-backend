@@ -1,6 +1,7 @@
 package in.apnidukan.salon;
 
 import in.apnidukan.common.context.AccountDeletionListener;
+import in.apnidukan.common.context.SupportVisits;
 import in.apnidukan.salon.service.AutoEndJob;
 import in.apnidukan.salon.service.SalonPageCleanupJob;
 import in.apnidukan.support.TestData;
@@ -33,6 +34,7 @@ class CantFindIntegrationTest extends SalonPageTestBase {
     @Autowired SalonPageCleanupJob cleanup;
     @Autowired List<AccountDeletionListener> deletions;
     @Autowired PlatformTransactionManager transactions;
+    @Autowired SupportVisits visits;
 
     private UUID sunil;
     private UUID raviLogin;
@@ -165,6 +167,41 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         assertThat(waiting("SALON_CANT_FIND")).as("nobody else is asked any more").isZero();
         CLOCK.set(KEPT_UNTIL);
         assertThat(cards(owner)).as("answered, and over").isEmpty();
+    }
+
+    /** Deepak's D3: a customer writes that the miss isn't fair, and our team sees what happened. */
+    @Test
+    void ourTeamSeesWhatBecameOfItAndTheCustomerHearsWhenAStrikeGoes() {
+        UUID id = UUID.fromString(booking);
+        assertThat(visits.findForTeam(List.of(id)).get(id).cantFind()).as("too early for it").isNull();
+        at(Duration.ofMinutes(-5));
+        assertThat(visits.findForTeam(List.of(id)).get(id).cantFind()).isEqualTo(new SupportVisits.NotFound(null, null, null, null, null,
+                false, false));
+        ok(send());
+        Instant sent = CLOCK.instant();
+        CLOCK.advance(Duration.ofMinutes(3));
+        assertThat(visits.findForTeam(List.of(id)).get(id).cantFind().nobodyAnswered()).isTrue();
+        ok(answer("COMING_OUT", sunil));
+        Instant answered = CLOCK.instant();
+        CLOCK.set(KEPT_UNTIL);
+        ends.runOnce();
+        SupportVisits.NotFound now = visits.findForTeam(List.of(id)).get(id).cantFind();
+        assertThat(now.sentAt()).isEqualTo(sent);
+        assertThat(now.answer()).isEqualTo("COMING_OUT");
+        assertThat(now.answeredAt()).isEqualTo(answered);
+        assertThat(now.answeredBy()).isEqualTo("Sunil");
+        assertThat(now.nobodyAnswered()).isFalse();
+        assertThat(now.counted()).isTrue();
+        assertThat(visits.find(List.of(id)).get(id).cantFind()).as("never for the customer").isNull();
+        assertThat(visits.ofCustomer(asha, id).orElseThrow().cantFind()).isNull();
+
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", support);
+        ok(post("/admin/salon/strikes/" + booking + "/remove", map("reason", "They answered and nobody came out"), support));
+        assertThat(visits.findForTeam(List.of(id)).get(id).cantFind().counted()).isFalse();
+        assertThat(told(asha)).contains("STRIKE_REMOVED|It doesn't count any more|We looked at your booking at New Look on Wed 30 Dec, 1:00 PM. "
+                + "It doesn't count as missed or cancelled late.");
+        assertThat(post("/admin/salon/strikes/" + booking + "/remove", map("reason", "Again"), support).status()).isEqualTo(404);
+        assertThat(told(asha)).filteredOn(t -> t.startsWith("STRIKE_REMOVED|")).as("told once").hasSize(1);
     }
 
     @Test

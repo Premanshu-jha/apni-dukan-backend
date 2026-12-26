@@ -28,6 +28,7 @@ import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonPageStore.Decision;
 import in.apnidukan.salon.repo.SalonServiceItemRepository;
 import in.apnidukan.salon.repo.WorkPhotoStore;
+import in.apnidukan.salon.repo.WorkPhotoStore.How;
 import in.apnidukan.salon.repo.WorkPhotoStore.Photo;
 import in.apnidukan.salon.repo.WorkPhotoStore.Report;
 import in.apnidukan.salon.repo.WorkPhotoStore.State;
@@ -43,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -70,6 +72,7 @@ public class WorkPhotoDesk {
     private final AppointmentStore appointments;
     private final WorkPhotoStore photos;
     private final WorkPictures pictures;
+    private final WorkPhotoReports reports;
     private final PageCheckStore checks;
     private final SalonPageStore pages;
     private final SalonServiceItemRepository services;
@@ -81,7 +84,7 @@ public class WorkPhotoDesk {
     private final Clock clock;
 
     WorkPhotoDesk(SalonPageDesk desk, UserDirectory users, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments,
-                  WorkPhotoStore photos, WorkPictures pictures, PageCheckStore checks, SalonPageStore pages,
+                  WorkPhotoStore photos, WorkPictures pictures, WorkPhotoReports reports, PageCheckStore checks, SalonPageStore pages,
                   SalonServiceItemRepository services, CardVerdicts cards, CardCheckBudget budget, SalonOwnCardStore owners, FileRefs files, Notifications notifications, Clock clock) {
         this.desk = desk;
         this.users = users;
@@ -90,6 +93,7 @@ public class WorkPhotoDesk {
         this.appointments = appointments;
         this.photos = photos;
         this.pictures = pictures;
+        this.reports = reports;
         this.checks = checks;
         this.pages = pages;
         this.services = services;
@@ -167,7 +171,7 @@ public class WorkPhotoDesk {
 
     /**
      * 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: somebody else decided, or there was nothing to decide. BACK also undoes a take-off of the last
-     * 30 days.
+     * 30 days, and OFF takes down any photo that is on the page, whether or not anybody told us in the app.
      *
      * @param liars for FALSE_REPORT: whose reports were false, of those open; only theirs count so. May be left out while only one person told us
      */
@@ -186,7 +190,8 @@ public class WorkPhotoDesk {
         boolean undo = what == PhotoDecision.BACK && p.state() == State.REFUSED && check != null && check.state() == CardCheck.State.REFUSED
                 && check.decidedAt() != null && check.decidedAt().isAfter(now.minus(UNDO_FOR))
                 && !files.links(List.of(p.fileId())).isEmpty();   // never one that is locked away
-        if (!asked && !told && !undo) {
+        boolean down = what == PhotoDecision.OFF && p.state() == State.ON;
+        if (!asked && !told && !undo && !down) {
             throw over();
         }
         boolean shown = p.state() == State.ON;
@@ -225,8 +230,39 @@ public class WorkPhotoDesk {
         return waiting(adminId, 1);
     }
 
+    /** Longer ago than this somebody else would have acted on it, or the date is a mistake. */
+    private static final Duration TOLD_AT_MOST = Duration.ofDays(7);
+
+    /**
+     * Somebody told us by email, phone or chat: kept with how and when, never who, and the time we have runs from then. Said to be nude, faked,
+     * of somebody under 18 or of the person themselves, it is off the page at once. 409 PHOTO_OVER: it isn't on the page.
+     *
+     * @param at when they told us; null: now
+     */
+    @Transactional
+    public TeamPhotos told(UUID adminId, UUID id, PhotoReport why, How how, Instant at, String note) {
+        desk.requireSupport(adminId);
+        if (how == How.APP) {
+            throw SalonCalendar.invalid("how", "EMAIL, PHONE or CHAT");
+        }
+        Instant now = now();
+        Instant when = at == null ? now : at.truncatedTo(ChronoUnit.MICROS);
+        if (when.isAfter(now) || when.isBefore(now.minus(TOLD_AT_MOST))) {
+            throw SalonCalendar.invalid("at", "must be within the last 7 days");
+        }
+        Photo p = held(id);
+        if (p.state() != State.ON && p.state() != State.HIDDEN) {
+            throw over();
+        }
+        boolean hid = reports.hideFor(p, why, now);
+        if (photos.toldUs(p, why, how, hid, when, adminId, note == null || note.isBlank() ? null : note.strip(), now)) {
+            pages.decided(p.shopId(), new Decision(PHOTO, id, "TOLD", adminId, how.name() + ": " + why.name(), now));
+        }
+        return waiting(adminId, 1);
+    }
+
     private static List<UUID> chosen(List<Report> open, List<UUID> liars) {
-        List<UUID> all = open.stream().map(Report::userId).toList();
+        List<UUID> all = open.stream().map(Report::userId).filter(Objects::nonNull).toList();
         boolean said = liars != null && !liars.isEmpty();
         if (said ? !all.containsAll(liars) : all.size() > 1) {
             throw SalonCalendar.invalid("falseReportsOf", "say whose reports were false, of those who told us of this photo");
@@ -280,7 +316,7 @@ public class WorkPhotoDesk {
         List<UUID> ids = list.stream().map(Photo::id).toList();
         Map<UUID, List<Report>> told = photos.open(ids).stream().collect(Collectors.groupingBy(Report::photoId));
         Map<UUID, Person> people = told.isEmpty() ? Map.of() : users.find(told.values().stream().flatMap(List::stream).map(Report::userId)
-                .distinct().toList());
+                .filter(Objects::nonNull).distinct().toList());
         Map<UUID, ShopCard> salons = shops.findAll(list.stream().map(Photo::shopId).distinct().toList());
         Map<UUID, Long> codes = photos.shopCodes(salons.keySet());
         Map<UUID, String> names = services.findAllById(list.stream().map(Photo::serviceId).distinct().toList()).stream()
@@ -301,7 +337,8 @@ public class WorkPhotoDesk {
             out.add(new TeamPhoto(p.id(), p.shopId(), salon.name(), codes.getOrDefault(p.shopId(), 0L), names.get(p.serviceId()),
                     covered ? null : urls.get(p.fileId()), covered, p.state(), person ? check.whyPerson() : null,
                     p.reason() != null ? p.reason() : person ? check.reason() : null, of.stream().map(r -> new PhotoReportView(r.userId(),
-                    people.containsKey(r.userId()) ? people.get(r.userId()).name() : null, r.reason(), r.at(), r.hid(), r.falseBefore()))
+                    r.userId() != null && people.containsKey(r.userId()) ? people.get(r.userId()).name() : null, r.reason(), r.at(), r.hid(), r.falseBefore(),
+                    r.how(), r.note()))
                     .toList(), p.reply(), p.repliedAt(), since(p, of, check), due(p, of, check), p.taken()));
         }
         return out;

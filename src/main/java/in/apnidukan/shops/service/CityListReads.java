@@ -55,8 +55,8 @@ public class CityListReads implements CityList {
             + "ON ou.id = o.user_id WHERE o.shop_id = l.shop_id AND o.role = 'OWNER' AND ou.test_account)";
 
     private static final String CARDS = "SELECT f.metres, f.price_group, f.by_name, s.id, s.name, s.address_line, s.area, s.city, "
-            + "s.pincode, s.latitude, s.longitude, s.status, s.type, COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "
-            + "AS photo_file_id, s.category, b.name AS brand, CASE WHEN f.brand_id IS NOT NULL THEN (SELECT count(*) FROM shops t "
+            + "s.pincode, s.latitude, s.longitude, s.status, s.type, " + ShopDirectory.FRONT_PHOTO
+            + " AS photo_file_id, s.category, b.name AS brand, CASE WHEN f.brand_id IS NOT NULL THEN (SELECT count(*) FROM shops t "
             + "WHERE t.brand_id = f.brand_id AND t.status = 'APPROVED' AND t.level IN ('CITY_BRAND', 'BIG_BRAND')) END AS branches "
             + "FROM (SELECT * FROM (";
     private static final String OF_CARDS = ") both_parts ORDER BY metres, shop_id LIMIT ?) f JOIN shops s ON s.id = f.shop_id "

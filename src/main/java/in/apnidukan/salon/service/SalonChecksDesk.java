@@ -3,12 +3,15 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.context.ShopMemberships;
+import in.apnidukan.common.context.ShownPhotos;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.salon.api.PublicNumberViews.Bookings;
 import in.apnidukan.salon.api.PublicNumberViews.TeamNumber;
 import in.apnidukan.salon.api.PublicNumberViews.WaitingNumber;
 import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
 import in.apnidukan.salon.api.SalonPageViews.NewWords;
+import in.apnidukan.salon.api.SalonPageViews.ShopPhoto;
 import in.apnidukan.salon.api.SalonPageViews.TeamPage;
 import in.apnidukan.salon.domain.SalonServiceItem;
 import in.apnidukan.salon.repo.AppointmentStore;
@@ -50,10 +53,13 @@ public class SalonChecksDesk {
     private final SalonOwnCardStore owners;
     private final SalonServiceItemRepository services;
     private final WorkPhotoStore codes;
+    private final ShownPhotos shopPhotos;
+    private final FileRefs files;
     private final Clock clock;
 
     SalonChecksDesk(SalonPageDesk desk, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments, SalonPageStore pages,
-                    PublicNumberStore numbers, PublicNumberRule rule, SalonOwnCardStore owners, SalonServiceItemRepository services, WorkPhotoStore codes, Clock clock) {
+                    PublicNumberStore numbers, PublicNumberRule rule, SalonOwnCardStore owners, SalonServiceItemRepository services, WorkPhotoStore codes,
+                    ShownPhotos shopPhotos, FileRefs files, Clock clock) {
         this.desk = desk;
         this.shops = shops;
         this.memberships = memberships;
@@ -64,6 +70,8 @@ public class SalonChecksDesk {
         this.owners = owners;
         this.services = services;
         this.codes = codes;
+        this.shopPhotos = shopPhotos;
+        this.files = files;
         this.clock = clock;
     }
 
@@ -125,6 +133,34 @@ public class SalonChecksDesk {
         desk.tellOwner(shopId, "SALON_LANDMARK_OFF", "We took \"How to find us\" off your page", "Write only what is near your door.",
                 "SALON_LANDMARK_OFF", PageVerdicts.PAGE);
         return view(salon);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ShopPhoto> shopPhotos(UUID adminId, UUID shopId) {
+        desk.requireSupport(adminId);
+        desk.salon(shopId);
+        return photosNow(shopId);
+    }
+
+    /** At once: until now only a re-check that waited, or suspending the salon, could take one of these away. The owner is told, never by whom. */
+    @Transactional
+    public List<ShopPhoto> takeShopPhotoOff(UUID adminId, UUID shopId, UUID photoId, ShownPhotos.Why why, String note) {
+        desk.requireSupport(adminId);
+        desk.salon(shopId);
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        if (!shopPhotos.takeOff(shopId, photoId, why, adminId, note.strip(), now)) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHOTO_OVER", "Customers don't see this photo any more.");
+        }
+        pages.decided(shopId, new Decision("SHOP_PHOTO", photoId, "OFF", adminId, why.name() + ": " + note.strip(), now));
+        desk.tellOwner(shopId, "SALON_PHOTO_TAKEN_OFF", "We took a photo of your salon down", "Take another one, and we look at it soon. Your salon "
+                + "stays open for bookings.", "SALON_PHOTO_TAKEN_OFF", "/setup/photos");
+        return photosNow(shopId);
+    }
+
+    private List<ShopPhoto> photosNow(UUID shopId) {
+        List<ShownPhotos.Shown> shown = shopPhotos.of(shopId);
+        Map<UUID, String> urls = shown.isEmpty() ? Map.of() : files.links(shown.stream().map(ShownPhotos.Shown::fileId).toList());
+        return shown.stream().map(p -> new ShopPhoto(p.fileId(), p.front() ? "FRONT" : "INSIDE", urls.get(p.fileId()))).toList();
     }
 
     private static ApiException changed() {

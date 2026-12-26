@@ -2480,3 +2480,23 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 61.21 | An owner renames a service to "Kids haircut" after its photo is shown | The photo stays, with the new name | — | GAP (small: our team, reports) |
 | 61.22 | INCONVENIENCE: a town's landline that begins like a mobile (0674, 080) | Marked "could be a mobile" for our team, who ask | — | INCONVENIENCE |
 | 61.23 | Redis is down | Photo reports, list pages and salon pages are let through without a count | read in the code | GAP (Siddharth's N6) |
+
+## 62. What our team can do and what rings (Deepak's review of 26 Dec 2026; V320)
+
+`WPH`, `CFI` as in 61; `TNI` = `TeamNotificationsIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 62.1 | Somebody mails that a work photo is nude | Our team writes it down: off at once, due two hours from the mail, no name kept; twice is once | WPH `whatCameByEmail…` | OK-tested |
+| 62.2 | The same photo was found fine before; one report in the app was false | Off all the same: a person of our team says so. Only somebody who told us in the app can be marked as wrong | WPH `whatCameByEmail…` | OK-tested |
+| 62.3 | A chat says "this isn't their work" | It stays until we decide, 7 days at most | WPH `whatIsNotUrgent…` | OK-tested |
+| 62.4 | Our team itself sees a bad photo; two of us tap; it was a mistake | Off with a reason, the owner told; the second is told somebody decided; back again | WPH `ourTeamTakesDown…` | OK-tested |
+| 62.5 | A bad outside or inside photo of a live salon | Gone at once, the salon stays open, the owner is asked for another; customers see the next one only when a person approved it | WPH `anOutsideAndAnInside…` | OK-tested |
+| 62.6 | A photo said to be nude comes at midnight and everybody sleeps | It is hidden at once (or after two hours); rings after 30, 60, 90, 120 minutes, then every 2 hours | WPH `nudeOrUnderAge…` | OK-tested |
+| 62.7 | A customer writes that a miss isn't fair | Our team sees when "I can't find the salon" was sent, seen and answered, by whom, and whether it counts; the customer never does | CFI `ourTeamSees…` | OK-tested |
+| 62.8 | Our team takes the strike away; twice | The customer is told once; 404 | CFI `ourTeamSees…` | OK-tested |
+| 62.9 | A ticket nobody acknowledged for 23 hours; one open for 6 days and 20 hours | It rings once more, "Last call" | TNI `aPromiseComingUp…` | OK-tested |
+| 62.10 | A phone's or browser's own "do not disturb" | It doesn't ring there; we can't know | — | GAP (whoever is on call lets it through) |
+| 62.11 | A price note, "Did you pay more?", a reply about women staff | No ring; counted beside "Salon checks" | read | GAP (after the launch) |
+| 62.12 | A salon's own photo shows a child | Off at once; it can't be locked away as evidence from there | read | GAP (keep the ticket, tell the super admins) |
+| 62.13 | The older server runs again while a salon has no outside photo | An error on that salon's page until the next one is approved | README: the look before a rollback | GAP (small) |

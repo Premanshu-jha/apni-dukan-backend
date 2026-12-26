@@ -43,7 +43,7 @@ class SalonSupportServiceTest {
         SalonSupportService service = new SalonSupportService(users, mock(StrikeStore.class),
                 mock(AppointmentStore.class), mock(ShopDirectory.class), customers, mock(BirthdayStore.class),
                 mock(WalkInWhatsAppStore.class), limits, log, mock(LoyaltyStore.class),
-                Clock.fixed(Instant.parse("2026-12-17T06:30:00Z"), ZoneOffset.UTC),
+                Clock.fixed(Instant.parse("2026-12-17T06:30:00Z"), ZoneOffset.UTC), mock(SalonNotices.class),
                 mock(in.apnidukan.common.notify.SecurityAlerts.class),
                 mock(in.apnidukan.common.context.WhatsAppNumbers.class));
         assertThatThrownBy(() -> service.lookUpWalkInNumber(support, "9848012345"))

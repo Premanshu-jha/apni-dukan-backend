@@ -1,5 +1,6 @@
 package in.apnidukan.salon.repo;
 
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
@@ -36,7 +37,7 @@ public class SalonOwnCardStore {
             + "c.created_at, c.taken_off_at, c.taken_off_reason, c.hidden_at FROM salon_cards c ";
 
     /** The salon's ({@code s}) front photo as customers see it, as ShopDirectory gives it. */
-    private static final String FRONT = "COALESCE(s.shown_photo_file_id, s.shop_photo_file_id)";
+    private static final String FRONT = ShopDirectory.FRONT_PHOTO;
 
     private final JdbcTemplate jdbc;
 

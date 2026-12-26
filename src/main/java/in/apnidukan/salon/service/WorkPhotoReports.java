@@ -98,6 +98,21 @@ public class WorkPhotoReports {
     /** Of one round; the next is a minute later. */
     private static final int SLICE = 100;
 
+    /** Told to our team by email, phone or chat: what hides a photo in the app hides it here too, without a guard. The caller holds its row. */
+    boolean hideFor(Photo p, PhotoReport why, Instant now) {
+        if (!why.hides()) {
+            return false;
+        }
+        if (p.state() == State.ON) {
+            hide(p.id(), p.shopId(), why, now);
+            return true;
+        }
+        if (p.hiddenFor().compareTo(why) > 0) {
+            photos.hide(p.id(), why, p.hiddenAt());
+        }
+        return false;
+    }
+
     private void hide(UUID photoId, UUID salonId, PhotoReport why, Instant now) {
         photos.hide(photoId, why, now);
         owners.ownerOf(salonId).ifPresent(owner -> notifications.queue(new Notice(owner, HIDDEN, photoId, now, "A photo is hidden",

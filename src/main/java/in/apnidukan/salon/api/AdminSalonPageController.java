@@ -11,7 +11,9 @@ import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
 import in.apnidukan.salon.api.SalonPageViews.HideWomen;
 import in.apnidukan.salon.api.SalonPageViews.NoWords;
 import in.apnidukan.salon.api.SalonPageViews.Note;
+import in.apnidukan.salon.api.SalonPageViews.ShopPhoto;
 import in.apnidukan.salon.api.SalonPageViews.TakeLandmarkOff;
+import in.apnidukan.salon.api.SalonPageViews.TakeShopPhotoOff;
 import in.apnidukan.salon.api.SalonPageViews.TeamPage;
 import in.apnidukan.salon.api.SalonPageViews.TeamWomen;
 import in.apnidukan.salon.api.SalonPageViews.TeamWords;
@@ -19,6 +21,7 @@ import in.apnidukan.salon.api.SalonPageViews.WaitingCounts;
 import in.apnidukan.salon.api.WorkPhotoViews.DecidePhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhotos;
+import in.apnidukan.salon.api.WorkPhotoViews.ToldUs;
 import in.apnidukan.salon.service.PriceAnswerDesk;
 import in.apnidukan.salon.service.SalonChecksDesk;
 import in.apnidukan.salon.service.SalonPageDesk;
@@ -93,6 +96,24 @@ public class AdminSalonPageController {
     @PostMapping("/photos/{id}/decide")
     public TeamPhotos decide(@PathVariable UUID id, @Valid @RequestBody DecidePhoto body) {
         return photos.decide(me(), id, body.decision(), body.reason(), body.falseReportsOf());
+    }
+
+    /** We were told of it by email, phone or chat. 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: it isn't on the page. */
+    @PostMapping("/photos/{id}/told")
+    public TeamPhotos told(@PathVariable UUID id, @Valid @RequestBody ToldUs body) {
+        return photos.told(me(), id, body.reason(), body.how(), body.at(), body.note());
+    }
+
+    /** The salon's outside and inside photos as customers see them now. 404 SALON_NOT_FOUND. */
+    @GetMapping("/salons/{shopId}/shop-photos")
+    public List<ShopPhoto> shopPhotos(@PathVariable UUID shopId) {
+        return salons.shopPhotos(me(), shopId);
+    }
+
+    /** One of them off at once; the salon stays live and the owner is asked for another. 409 PHOTO_OVER: customers don't see it. */
+    @PostMapping("/salons/{shopId}/shop-photos/{photoId}/take-off")
+    public List<ShopPhoto> takeShopPhotoOff(@PathVariable UUID shopId, @PathVariable UUID photoId, @Valid @RequestBody TakeShopPhotoOff body) {
+        return salons.takeShopPhotoOff(me(), shopId, photoId, body.reason(), body.note());
     }
 
     /** Nobody may see it any more: off and locked away, by the written procedure. */

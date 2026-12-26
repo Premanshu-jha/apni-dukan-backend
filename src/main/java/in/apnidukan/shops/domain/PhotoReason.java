@@ -13,7 +13,9 @@ public enum PhotoReason {
     TOO_DARK(PhotoKind.OWNER, PhotoKind.FRONT, PhotoKind.INSIDE),
     SHAKY(PhotoKind.OWNER, PhotoKind.FRONT, PhotoKind.INSIDE),
     SHOWS_A_FACE(PhotoKind.FRONT, PhotoKind.INSIDE),
-    NOT_THIS_SALON(PhotoKind.FRONT, PhotoKind.INSIDE);
+    NOT_THIS_SALON(PhotoKind.FRONT, PhotoKind.INSIDE),
+    /** Nude, faked, or somebody under 18: our team took it off a live salon. */
+    NOT_ALLOWED(PhotoKind.FRONT, PhotoKind.INSIDE);
 
     private final Set<PhotoKind> kinds;
 

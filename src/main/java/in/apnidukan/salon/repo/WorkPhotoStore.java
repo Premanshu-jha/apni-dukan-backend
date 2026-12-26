@@ -155,12 +155,19 @@ public class WorkPhotoStore {
 
     // ---------- what customers told us ----------
 
-    /** @param falseBefore our team found an earlier report of this person false */
-    public record Report(UUID photoId, UUID userId, PhotoReport reason, boolean hid, Instant at, boolean falseBefore) {
+    /** How we were told. Stored by name (salon_work_photo_reports.how). */
+    public enum How { APP, EMAIL, PHONE, CHAT }
+
+    /**
+     * @param userId      null: not told in the app; we keep no name then
+     * @param falseBefore our team found an earlier report of this person false
+     * @param note        what our team wrote beside one that didn't come in the app; may be null
+     */
+    public record Report(UUID photoId, UUID userId, PhotoReport reason, boolean hid, Instant at, boolean falseBefore, How how, String note) {
     }
 
     private static final String REPORT = "SELECT r.photo_id, r.user_id, r.reason, r.hid, r.at, EXISTS (SELECT 1 FROM salon_work_photo_reports "
-            + "f WHERE f.user_id = r.user_id AND f.was_false) AS false_before FROM salon_work_photo_reports r ";
+            + "f WHERE f.user_id = r.user_id AND f.was_false) AS false_before, r.how, r.note FROM salon_work_photo_reports r ";
 
     public Optional<Report> report(UUID photoId, UUID userId) {
         return jdbc.query(REPORT + "WHERE r.photo_id = ? AND r.user_id = ?", (rs, i) -> report(rs), photoId, userId).stream().findFirst();
@@ -176,6 +183,13 @@ public class WorkPhotoStore {
         jdbc.update("INSERT INTO salon_work_photo_reports (photo_id, user_id, shop_id, reason, hid, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT "
                 + "(photo_id, user_id) DO UPDATE SET reason = EXCLUDED.reason, hid = EXCLUDED.hid, at = EXCLUDED.at, told_at = NULL, verdict = "
                 + "NULL, decided_at = NULL", photoId, userId, shopId, why.name(), hid, AppointmentStore.at(now));
+    }
+
+    /** Told to our team in another way at {@code at}; no email goes about it. The same way and reason again, undecided: nothing. False then. */
+    public boolean toldUs(Photo p, PhotoReport why, How how, boolean hid, Instant at, UUID by, String note, Instant now) {
+        return jdbc.update("INSERT INTO salon_work_photo_reports (photo_id, shop_id, reason, hid, at, told_at, how, by_user, note) VALUES (?, ?, ?, ?, "
+                + "?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", p.id(), p.shopId(), why.name(), hid, AppointmentStore.at(at), AppointmentStore.at(now),
+                how.name(), by, note) == 1;
     }
 
     /** Whether this person ever booked at this salon, whatever came of it. */
@@ -260,13 +274,22 @@ public class WorkPhotoStore {
                 reports.stream().map(r -> new Object[] {AppointmentStore.at(now), r.photoId(), r.userId(), AppointmentStore.at(r.at())}).toList());
     }
 
-    public record Waiting(UUID photoId, String salonName, Instant since) {
+    /**
+     * @param since when we were told the last time
+     * @param nude  since when it is said to be nude or faked; null: nobody says so
+     * @param child since when somebody in it is said to be under 18; null: nobody says so
+     */
+    public record Waiting(UUID photoId, String salonName, Instant since, Instant nude, Instant child) {
     }
 
+    /** What we were told of and haven't decided on; also what is hidden for it when who told us has deleted their account. */
     public List<Waiting> reported(int most) {
-        return jdbc.query("SELECT r.photo_id, s.name, max(r.at) AS since FROM salon_work_photo_reports r JOIN shops s ON s.id = r.shop_id WHERE "
-                + "r.verdict IS NULL GROUP BY r.photo_id, s.name ORDER BY since, r.photo_id LIMIT ?", (rs, i) -> new Waiting(
-                rs.getObject("photo_id", UUID.class), rs.getString("name"), SalonOwnCardStore.instant(rs, "since")), most);
+        return jdbc.query("SELECT x.photo_id, s.name, max(x.at) AS since, min(x.at) FILTER (WHERE x.reason = 'NUDITY_OR_FAKE') AS nude, "
+                + "min(x.at) FILTER (WHERE x.reason = 'UNDER_18') AS child FROM (SELECT photo_id, shop_id, reason, at FROM salon_work_photo_reports "
+                + "WHERE verdict IS NULL UNION ALL SELECT id, shop_id, hidden_for, hidden_at FROM salon_work_photos WHERE state = 'HIDDEN' AND "
+                + "removed_at IS NULL) x JOIN shops s ON s.id = x.shop_id GROUP BY x.photo_id, s.name ORDER BY since, x.photo_id LIMIT ?",
+                (rs, i) -> new Waiting(rs.getObject("photo_id", UUID.class), rs.getString("name"), SalonOwnCardStore.instant(rs, "since"),
+                        SalonOwnCardStore.instant(rs, "nude"), SalonOwnCardStore.instant(rs, "child")), most);
     }
 
     /** The salons' numbers, as a caller says them. */
@@ -354,7 +377,7 @@ public class WorkPhotoStore {
 
     /** Reports decided before then. */
     public int purgeReports(Instant before, int most) {
-        return jdbc.update("DELETE FROM salon_work_photo_reports WHERE (photo_id, user_id) IN (SELECT photo_id, user_id FROM "
+        return jdbc.update("DELETE FROM salon_work_photo_reports WHERE id IN (SELECT id FROM "
                 + "salon_work_photo_reports WHERE verdict IS NOT NULL AND decided_at < ? LIMIT ? FOR UPDATE SKIP LOCKED)",
                 AppointmentStore.at(before), most);
     }
@@ -373,6 +396,6 @@ public class WorkPhotoStore {
     private static Report report(ResultSet rs) throws SQLException {
         return new Report(rs.getObject("photo_id", UUID.class), rs.getObject("user_id", UUID.class),
                 PhotoReport.valueOf(rs.getString("reason")), rs.getBoolean("hid"), SalonOwnCardStore.instant(rs, "at"),
-                rs.getBoolean("false_before"));
+                rs.getBoolean("false_before"), How.valueOf(rs.getString("how")), rs.getString("note"));
     }
 }

@@ -5067,7 +5067,7 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 **Going back** to a server from before V314: it gives a booking away without asking, so take the apps back last, and not for long. V315 to V317 don't
 disturb it: a number taken back stays off, except "Show my number" of a salon live before the rule.
 
-### API changes after the reviews of 26 Dec 2026 (V318, V319; deploy the backend first; old apps keep working)
+### API changes after the reviews of 26 Dec 2026 (V318 to V320; deploy the backend first; old apps keep working)
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
@@ -5080,6 +5080,23 @@ disturb it: a number taken back stays off, except "Show my number" of a salon li
 | `GET /salons/{id}`; `GET /salons/list`; `POST /directions` | 429 past 200 salons, 100 pages, 10 ways a day | customer app: the message; round `lat` and `lng` to 3 decimals in web addresses |
 | `/admin/salon-checks/photos…` | `falseReportsOf` in `decide`; `removedByOwner`; `check` `CHILD_SEEN` | the admin website |
 | `POST /admin/salon-checks/salons/{id}/landmark/take-off`; `GET …/numbers` | new; `couldBeMobile` | the admin website |
+| `POST /admin/salon-checks/photos/{id}/told` | new: told by email, phone or chat; `reports[]` has `how` and `note`, and no `userId` for these | the admin website |
+| `POST …/photos/{id}/decide` | `OFF` for any photo on the page, without a report | the admin website: "Take it off" |
+| `GET …/salons/{id}/shop-photos`, `POST …/shop-photos/{photoId}/take-off` | new; the notification `SALON_PHOTO_TAKEN_OFF` opens `/setup/photos`; the photo is `SENT_BACK` with the new reason `NOT_ALLOWED` | the admin website; partner app: the reason's words |
+| a visit named to support, for our team | adds `cantFind` | the admin website's ticket |
+| `POST /admin/salon/strikes/{id}/remove` | the customer is told: `STRIKE_REMOVED`, opens `/bookings/{id}` | customer app: nothing new, the usual booking page |
+
+**What rings for our team, day and night.** The server has no quiet hours anywhere; only a phone's or browser's own can keep a ring silent, so whoever
+is on call must let the admin website through. A photo said to be nude, faked or of somebody under 18 (`TEAM_PHOTO_URGENT`) rings at once, after 30,
+60, 90 and 120 minutes, then every 2 hours until somebody decides. It rings for every support person and super admin who turned notifications on.
+Whatever nobody does, a photo said to be nude is off the page after two hours at the latest. A ticket's promise rings before it ends and once more at the
+last moment: 4 hours and 1 hour before the 24 hours, on day 5 and 4 hours before the 7 days.
+
+**Known, for after the launch:** an owner's note about his price group, an answer to "Did you pay more?" and an owner's reply about "Women staff" don't
+ring; they wait in "Salon checks", counted beside its name.
+
+**A salon's own photos.** Taken off, one is gone from the app at once and from the web page within about a minute; a link somebody opened before works until it
+runs out. Locking away as evidence exists for work photos and cards' pictures only: for a salon's own photo, keep the ticket and tell the super admins.
 
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
@@ -5495,7 +5512,7 @@ joining it and not refreshed) gets EtagConfig's ordinary fingerprint and 304 ins
 
 **Support (`/api/v1/admin/salon`, admins only):** `POST /strikes/lookup {phone}` lists a customer's strikes (latest
 first, with salon and booking number) and `blockedUntil`; `POST /strikes/{appointmentId}/remove {reason}` takes
-one back (204; the reason goes into the booking's history as `STRIKE_REMOVED`).
+one back (204; the reason goes into the booking's history as `STRIKE_REMOVED`, and the customer is told that it doesn't count, not why).
 
 **Lifecycle:** CONFIRMED → IN_SERVICE (Start, with the customer's code) → COMPLETED by itself at its planned end (a
 job every minute), or earlier with Finish. CONFIRMED →
@@ -5818,7 +5835,7 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
   website is unaffected and the apps can't turn notifications on.
 
-### The city-and-profile round (V298 to V319): in this order
+### The city-and-profile round (V298 to V320): in this order
 
 1. A Neon snapshot or branch, a quiet hour, one server.
 2. Two looks at the database, reading only. Did a salon ever pay for Pro (its ads leave the plan)? `SELECT shop_id, amount_paise, paid_at, test
@@ -6292,6 +6309,11 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 **V318, V319** (reported photos stay until we decide; words taken off): two nullable or constant columns, a check and an index on the still empty
 `salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
 a customer: it stays hidden), and removing it there takes it from our team's list.
+
+**V320** (a work photo told of by email, phone or chat): a new key, three columns and a check on the reports of work photos, still empty at go-live. No column for a
+salon's own photo taken off: `shops.shown_photo_file_id` is then `00000000-0000-0000-0000-000000000000`, no file. Rolled back, an older server answers an error for
+the page of such a salon until our team approves its next outside photo: before a rollback look for
+`SELECT shop_code FROM shops WHERE shown_photo_file_id = '00000000-0000-0000-0000-000000000000';`.
 
 **V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
 Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask

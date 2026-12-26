@@ -12,6 +12,12 @@ import java.util.UUID;
  */
 public interface ShopDirectory {
 
+    /** In shops.shown_photo_file_id: our team took the outside photo off and no other is approved yet, so customers see none. No file has it. */
+    UUID NO_PHOTO = new UUID(0, 0);
+
+    /** SQL: a salon's outside photo as customers see it, of {@code shops s}; null: none. */
+    String FRONT_PHOTO = "NULLIF(COALESCE(s.shown_photo_file_id, s.shop_photo_file_id), CAST('00000000-0000-0000-0000-000000000000' AS uuid))";
+
     Optional<ShopCard> find(UUID shopId);
 
     /** find() by the shop's number (shops.shop_code, 1001 on: as in clozest.in/?from=1001). */

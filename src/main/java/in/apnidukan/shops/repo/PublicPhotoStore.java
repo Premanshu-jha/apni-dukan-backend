@@ -1,6 +1,7 @@
 package in.apnidukan.shops.repo;
 
 import in.apnidukan.common.context.NumberNeeded;
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.shops.domain.PhotoKind;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -42,7 +43,7 @@ public class PublicPhotoStore {
      * Parameters: the shop's id, four times, and that policy's version; null: none.
      */
     private static final String SEEN = "SELECT x.file_id, x.place, x.position, x.in_use FROM ("
-            + "SELECT COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) AS file_id, 'FRONT' AS place, 0 AS position, "
+            + "SELECT " + ShopDirectory.FRONT_PHOTO + " AS file_id, 'FRONT' AS place, 0 AS position, "
             + "true AS in_use FROM shops s WHERE s.id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' "
             + "AND (s.shown_photo_file_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM shop_photos w WHERE w.shop_id = s.id "
             + "AND w.kind = 'FRONT' AND w.file_id = s.shop_photo_file_id AND w.state <> 'OK')) "

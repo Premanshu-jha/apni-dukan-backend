@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.SalonCategory;
+import in.apnidukan.common.context.ShownPhotos;
 import in.apnidukan.salon.api.PublicNumberViews.TeamNumber;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
 import in.apnidukan.salon.api.BookingResponses.SalonService;
@@ -157,6 +158,13 @@ public final class SalonPageViews {
 
     /** For one of the staff about herself. @param salonName null: works in no salon */
     public record ShownAsWoman(boolean shown, String salonName) {
+    }
+
+    /** @param kind FRONT or INSIDE; url: null for a moment, when the file just went */
+    public record ShopPhoto(UUID id, String kind, String url) {
+    }
+
+    public record TakeShopPhotoOff(@NotNull ShownPhotos.Why reason, @NotBlank @Size(max = 300) String note) {
     }
 
     /** @param landmark the words our team saw */
