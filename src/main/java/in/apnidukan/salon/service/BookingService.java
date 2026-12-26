@@ -677,7 +677,7 @@ public class BookingService {
      * the salon pages. The app searches when typing pauses; each search checks every salon within 2 km by its
      * services, so a script or a stuck key can't load the database. If Redis doesn't answer, the search goes ahead.
      */
-    private void requireSearchesLeft(UUID customerId) {
+    void requireSearchesLeft(UUID customerId) {
         String key = "salon-searches:" + customerId;
         try {
             if (!limits.tryHit(key, searchesPerMinute, Duration.ofMinutes(1))) {
