@@ -152,7 +152,7 @@ public class SalonWebPageReads {
                 paused && !current.lapsedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
                 new WebRegistration(registrations.shown(salonId).paper()),
                 shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
-                card(own, pictures), own == null ? null : own.card().content().link(),
+                card(own, pictures), null,
                 links.number(salonId), null, 0,
                 whole ? new WebAddress(line(card.addressLine()), card.area(), card.city(), card.pincode()) : null,
                 whole ? card.level() : null,

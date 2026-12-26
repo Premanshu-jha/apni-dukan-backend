@@ -12,7 +12,7 @@ import java.util.UUID;
 
 /**
  * Cards nobody sees until our team has looked at what customers told us of them (salon_cards.hidden_at, V292). What is said of
- * a card is said of every version of the salon's with the same own picture, words or link: another line on it changes nothing.
+ * a card is said of every version of the salon's with the same own picture or words: another line on it changes nothing.
  * In every statement, {@code o} is the card something is known of, and {@code c} the one it may matter for.
  */
 @Repository
@@ -31,28 +31,24 @@ public class CardHideStore {
     private static final String HIS = "o.shop_id = c.shop_id AND o.owner_id = c.owner_id";
 
     /** Whether two versions are the same card, or share what may be wrong with it. */
-    private static final String SAME = "(o.id = c.id OR " + HIS + " AND (" + SAME_PICTURE + " OR o.words = c.words "
-            + "OR o.link = c.link))";
+    private static final String SAME = "(o.id = c.id OR " + HIS + " AND (" + SAME_PICTURE + " OR o.words = c.words))";
 
-    /** What hides {@code o} hides {@code c}. Anybody can report an ad: that reaches his messages' cards only by the picture. */
-    private static final String HIDES = SAME + " AND (o.kind <> 'NEW_PEOPLE' OR c.kind = 'NEW_PEOPLE' OR " + SAME_PICTURE + ")";
-
-    /** The same, by one person's word about his picture: only cards with that picture, not those that share words or a link. */
+    /** The same, by one person's word about his picture: only cards with that picture, not those that share words. */
     private static final String SAME_PICTURE_AS = "(o.id = c.id OR " + HIS + " AND " + SAME_PICTURE + ")";
 
     /**
-     * Who found {@code o} fine has seen all that is his own on {@code c}: its picture, words and link are each the same, or
+     * Who found {@code o} fine has seen all that is his own on {@code c}: its picture and words are each the same, or
      * not there.
      */
     static final String SEEN_WITH = "(o.id = c.id OR " + SAME + " AND (c.design <> 0 OR " + SAME_PICTURE + ") "
-            + "AND (c.words IS NULL OR o.words = c.words) AND (c.link IS NULL OR o.link = c.link))";
+            + "AND (c.words IS NULL OR o.words = c.words))";
 
     /** For the person who told us that a card ({@code c}) isn't right to show, it is gone at once, and stays so. */
     static final String TOLD_US = "EXISTS (SELECT 1 FROM salon_card_sends t JOIN salon_cards o ON o.id = t.card_id "
             + "WHERE t.user_id = d.user_id AND t.report_reason = 'NOT_RIGHT' AND " + SAME + ")";
 
     /** A ready card with a ready line is ours: it never hides by itself. */
-    private static final String HIS_OWN = "(c.design = 0 OR c.words IS NOT NULL OR c.link IS NOT NULL)";
+    private static final String HIS_OWN = "(c.design = 0 OR c.words IS NOT NULL)";
 
     /**
      * A report ({@code t}) that may hide a card ({@code c}): not found fine, and by somebody whose word our team didn't find wrong at two moments (one "fine" may be of two reminders with the same card), nor of all
@@ -81,7 +77,7 @@ public class CardHideStore {
      * is on this one was seen since. Parameter: since when.
      */
     private static final String ENOUGH = "(SELECT count(DISTINCT t.user_id) FROM salon_card_sends t JOIN salon_cards o "
-            + "ON o.id = t.card_id WHERE o.shop_id = c.shop_id AND " + HIDES + " AND t.reported_at > ? "
+            + "ON o.id = t.card_id WHERE o.shop_id = c.shop_id AND " + SAME + " AND t.reported_at > ? "
             + "AND (o.id = c.id OR c.fine_at IS NULL OR t.reported_at > c.fine_at) AND " + COUNTS
             + " AND NOT " + SALON_PEOPLE + " AND " + KNOWN + ") >= " + PEOPLE;
 
@@ -140,7 +136,7 @@ public class CardHideStore {
                     AppointmentStore.at(now), cardId, at(now, UNSEEN), at(now, ONE_ALONE));
         }
         List<UUID> hidden = new ArrayList<>(jdbc.queryForList(hid.alone() ? HIDE_LIKE + SAME_PICTURE_AS + " RETURNING c.id"
-                : HIDE_LIKE + HIDES + " RETURNING c.id", UUID.class, AppointmentStore.at(now), cardId));
+                : HIDE_LIKE + SAME + " RETURNING c.id", UUID.class, AppointmentStore.at(now), cardId));
         if (hid.now()) {
             hidden.add(cardId);
         }
@@ -156,7 +152,7 @@ public class CardHideStore {
                 + "max(o.hidden_at) AS hidden_at, bool_and(o.hidden_alone) FILTER (WHERE o.hidden_at IS NOT NULL) AS alone, "
                 + "max(o.fine_at) FILTER (WHERE o.hidden_at IS NULL AND " + SEEN_WITH + ") AS fine_at FROM salon_cards o, "
                 + "salon_cards c WHERE c.id = ? AND o.id <> c.id AND o.taken_off_at IS NULL AND o.ended_at IS NULL AND "
-                + HIDES + " AND (o.hidden_at IS NULL OR NOT o.hidden_alone OR " + SAME_PICTURE + ")) x WHERE n.id = ? AND x.hidden_at > COALESCE(x.fine_at, '-infinity')", cardId, cardId);
+                + SAME + " AND (o.hidden_at IS NULL OR NOT o.hidden_alone OR " + SAME_PICTURE + ")) x WHERE n.id = ? AND x.hidden_at > COALESCE(x.fine_at, '-infinity')", cardId, cardId);
     }
 
     /**

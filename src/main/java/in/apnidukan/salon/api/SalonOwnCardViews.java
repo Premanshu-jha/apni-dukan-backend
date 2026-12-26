@@ -1,10 +1,8 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.MessageCards;
-import in.apnidukan.salon.api.BookingResponses.SalonSummary;
 import in.apnidukan.salon.api.SalonWebPageViews.WebService;
 import in.apnidukan.salon.domain.CardCheck;
-import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardDid;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
@@ -14,7 +12,6 @@ import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.CardSalon;
 import in.apnidukan.salon.domain.PrivateTotal;
 import in.apnidukan.salon.domain.SalonCard;
-import in.apnidukan.salon.domain.SocialLink;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
@@ -23,7 +20,6 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -42,16 +38,16 @@ public final class SalonOwnCardViews {
      * @param words       his own words
      * @param photoFileId one of OwnerCards.photos, or for design 0 his own picture (POST /files, CARD_PHOTO); null: none
      * @param madeWithAi  of the photo; null: false
-     * @param showPhone   null: false
-     * @param link        as he typed it; null or empty: none
+     * @param showPhone   null: as it was
+     * @param link        cards have none (V308): read from apps installed before, and left out
      * @param on          null: true
-     * @param services    of design 21 (CardDesign.PRICES) only: one to three of the salon's services
+     * @param services    as link
      */
     public record SetCard(@NotNull Integer design, CardLine line, @Size(max = 400) String words, UUID photoFileId,
                           Boolean madeWithAi, Boolean showPhone, @Size(max = 2000) String link, Boolean on,
-                          @Size(max = CardContent.MOST_PRICES) List<@NotNull UUID> services) {
+                          @Size(max = 50) List<UUID> services) {
         public SetCard {
-            services = services == null ? List.of() : java.util.Collections.unmodifiableList(new java.util.ArrayList<>(services));
+            services = null;
         }
     }
 
@@ -72,12 +68,11 @@ public final class SalonOwnCardViews {
      * @param services  what the line SERVICES names now
      * @param bridal    whether the line BRIDAL is true of the salon
      * @param own       whether he may add a new picture or new words of his own now
-     * @param prices    the services he may show the prices of (those somebody does), at their prices now, in his own order
-     * @param pricesOn  India's day they are of
+     * @param prices    always empty: apps installed before V308 read it
      */
     public record OwnerCards(boolean sends, boolean canChoose, List<OwnerCard> cards, List<Photo> photos,
                              CardSalon salonKind, List<String> services, boolean bridal, OwnAllowed own,
-                             List<WebService> prices, LocalDate pricesOn) {
+                             List<WebService> prices) {
         public OwnerCards {
             prices = List.copyOf(prices);
             cards = List.copyOf(cards);
@@ -118,15 +113,11 @@ public final class SalonOwnCardViews {
         NOT_LIVE,
         /** Suspended, or being checked again. */
         OFF_THE_APP,
-        /** The salon's plan doesn't have these messages, or the ad. */
+        /** The salon's plan doesn't have these messages. */
         PLAN,
         /** No service of his brings a reminder. */
         REMINDERS_OFF,
-        /** The ad only: online bookings are paused; it is shown again by itself. */
-        PAUSED,
-        /** The ad only: nobody could book, as nobody works there with hours and a service. */
-        NOT_BOOKABLE,
-        /** It goes with every message; an ad: people near him get it in turn. */
+        /** It goes with every message. */
         ON
     }
 
@@ -136,12 +127,9 @@ public final class SalonOwnCardViews {
      * @param check      SalonCard.Check of the card; null without one
      * @param last30Days null without a card
      * @param canChoose  the plan has this card, or the salon's trial is still to come
-     * @param fewPeople  the ad only: fewer than 100 people have seen it in those 30 days, or he has none
-     * @param tryAnother the ad only: 100 people or more saw it as it looks now, and fewer than 5 of them then booked
      */
     public record OwnerCard(CardKind kind, CardState state, Instant onSince, SalonCard.Check check, TakenOff takenOff,
-                            CardView card, NextCard next, Totals last30Days, boolean canChoose, boolean fewPeople,
-                            boolean tryAnother) {
+                            CardView card, NextCard next, Totals last30Days, boolean canChoose) {
     }
 
     /**
@@ -168,17 +156,17 @@ public final class SalonOwnCardViews {
     /**
      * @param photoUrl  the photo that goes out: the chosen one, or the front one when that isn't there any more
      * @param photoGone the chosen one isn't there any more
-     * @param services  of design 21: whose prices it shows now, among OwnerCards.prices
+     * @param link      always null: apps installed before V308 read it
      */
     public record CardView(int design, CardLine line, String words, UUID photoFileId, String photoUrl,
-                           boolean photoGone, boolean madeWithAi, boolean showPhone, SocialLink link,
-                           List<UUID> services) {
-        public CardView {
-            services = List.copyOf(services);
-        }
+                           boolean photoGone, boolean madeWithAi, boolean showPhone, String link) {
     }
 
-    /** People in the last 30 days; the last three null on the birthday card. */
+    /**
+     * People in the last 30 days.
+     * @param openedLink as tappedCall, always null: apps installed before V308 read them
+     * @param booked     null on the birthday card
+     */
     public record Totals(Total shownTo, Total opened, Total openedLink, Total tappedCall, Total booked) {
     }
 
@@ -192,9 +180,12 @@ public final class SalonOwnCardViews {
 
     // ---------- the customer ----------
 
-    /** MessageCards.MessageCard, and what only the full screen shows. */
+    /**
+     * MessageCards.MessageCard, for the full screen.
+     * @param link  as phone, always null: apps installed before V308 read them
+     */
     public record OpenedCard(UUID id, CardKind kind, boolean available, Integer design, String line, String words,
-                             List<String> services, String photoUrl, boolean madeWithAi, MessageCards.Salon salon, SocialLink link,
+                             List<String> services, String photoUrl, boolean madeWithAi, MessageCards.Salon salon, String link,
                              String phone, boolean reported) {
         public OpenedCard {
             services = List.copyOf(services);
@@ -211,9 +202,9 @@ public final class SalonOwnCardViews {
     }
 
     public enum ReportReason {
-        /** "This picture, video or page isn't right to show". */
+        /** "This card isn't right to show". */
         NOT_RIGHT,
-        /** Of an ad: "The price or the salon isn't as shown". */
+        /** "The price or the salon isn't as shown": only apps installed before V308 ask it. */
         NOT_AS_SHOWN,
         SOMETHING_ELSE
     }
@@ -224,61 +215,16 @@ public final class SalonOwnCardViews {
     public record Reported(boolean reported) {
     }
 
-    // ---------- ads ----------
-
-    /**
-     * A salon's ad as people near it see it.
-     * @param id        of this version of the card: for opening, counting and telling us
-     * @param salon     as in the salon list: distance, rating, next free time
-     * @param salonKind the look of designs 20 and 21
-     * @param prices    of design 21, at this moment; one that is lower in an offer has it with the lowest price before it
-     * @param pricesOn  of design 21: India's day these prices are of, for a picture that is shared ("Prices on ..."); else null
-     * @param photoUrl  null: none
-     * @param seen      they saw it before
-     */
-    public record AdView(UUID id, SalonSummary salon, CardSalon salonKind, int design, CardLine line, String words,
-                         List<WebService> prices, LocalDate pricesOn, String photoUrl, boolean madeWithAi, boolean seen) {
-        public AdView {
-            prices = List.copyOf(prices);
-        }
-    }
-
-    /**
-     * @param ad   null: none here now
-     * @param more there are others ("See all")
-     */
-    public record HomeAd(AdView ad, boolean more) {
-    }
-
-    /**
-     * @param asOf  for the next page, with the last ad's salon
-     * @param more  there is a next page
-     */
-    public record AdPage(List<AdView> ads, Instant asOf, boolean more) {
-        public AdPage {
-            ads = List.copyOf(ads);
-        }
-    }
-
-    /**
-     * @param available it is still the salon's ad; else {@code ad}, {@code link} and {@code phone} are null
-     */
-    public record OpenedAd(UUID id, boolean available, MessageCards.Salon salon, AdView ad, SocialLink link, String phone,
-                           boolean reported) {
-    }
-
-    public record Hidden(boolean hidden) {
-    }
-
     // ---------- our team ----------
 
     /**
      * @param reports how many people told us about it; never who
      * @param fineAt  when our team last put its reports away as fine; null: never
      * @param hiddenAt since when nobody sees it, until we take it off or say it is fine; null: it isn't hidden
+     * @param link    always null: the admin website of before V308 reads it
      */
     public record TeamCard(UUID id, UUID shopId, String salonName, long shopCode, CardKind kind, int design,
-                           CardLine line, String words, String photoUrl, boolean madeWithAi, SocialLink link, boolean current, boolean on,
+                           CardLine line, String words, String photoUrl, boolean madeWithAi, String link, boolean current, boolean on,
                            Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt, Instant fineAt, Instant hiddenAt) {
     }
 

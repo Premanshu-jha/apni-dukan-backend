@@ -10,8 +10,7 @@ import java.time.Duration;
 import java.util.UUID;
 
 /**
- * Owners' own numbers, for those who chose to show them: of {@value #A_DAY} salons a person a day, on salon pages and opened
- * ads together. A made-up place lists every salon there, so a script could collect them otherwise.
+ * Owners' own numbers, for those who chose to show them: of {@value #A_DAY} salons a person a day, on salon pages. A made-up place lists every salon there, so a script could collect them otherwise.
  */
 @Component
 class OwnerNumbers {

@@ -3,7 +3,6 @@ package in.apnidukan.auth.service;
 import in.apnidukan.auth.domain.User;
 import in.apnidukan.auth.repo.PolicyConsentStore;
 import in.apnidukan.auth.repo.UserRepository;
-import in.apnidukan.common.context.AdsConsent;
 import in.apnidukan.common.context.PublicNumberConsent;
 import in.apnidukan.common.context.SalonPageConsent;
 import in.apnidukan.common.error.ApiException;
@@ -30,7 +29,7 @@ import java.util.UUID;
  * website, and a call from no Clozest app, need no consent here (the team works under its own terms).
  */
 @Service
-public class PolicyConsents implements AdsConsent, SalonPageConsent, PublicNumberConsent {
+public class PolicyConsents implements SalonPageConsent, PublicNumberConsent {
 
     public static final String CUSTOMER = "CUSTOMER";
     public static final String PARTNER = "PARTNER";
@@ -43,8 +42,6 @@ public class PolicyConsents implements AdsConsent, SalonPageConsent, PublicNumbe
     private final Clock clock;
     private final String customerVersion;
     private final String partnerVersion;
-    /** The first version of the customer app's policy that names ads; null: none yet. */
-    private final String adsVersion;
     /**
      * The first version of the partner app's policy that names what a salon's web page shows of it, such as its address (its
      * free times are there without it); null: none yet.
@@ -56,7 +53,6 @@ public class PolicyConsents implements AdsConsent, SalonPageConsent, PublicNumbe
     public PolicyConsents(PolicyConsentStore store, UserRepository users, SecurityLog securityLog, Clock clock,
                           @Value("${app.policy.customer-version}") String customerVersion,
                           @Value("${app.policy.partner-version}") String partnerVersion,
-                          @Value("${app.policy.ads-version}") String adsVersion,
                           @Value("${app.policy.salon-page-version}") String salonPageVersion,
                           @Value("${app.policy.public-number-version}") String publicNumberVersion) {
         this.store = store;
@@ -65,24 +61,10 @@ public class PolicyConsents implements AdsConsent, SalonPageConsent, PublicNumbe
         this.clock = clock;
         this.customerVersion = checked("app.policy.customer-version", customerVersion);
         this.partnerVersion = checked("app.policy.partner-version", partnerVersion);
-        this.adsVersion = adsVersion.isBlank() ? null : checked("app.policy.ads-version", adsVersion);
         this.salonPageVersion = salonPageVersion.isBlank() ? null
                 : checked("app.policy.salon-page-version", salonPageVersion);
         this.publicNumberVersion = publicNumberVersion.isBlank() ? null
                 : checked("app.policy.public-number-version", publicNumberVersion);
-        if (this.adsVersion == null) {
-            log.info("app.policy.ads-version isn't set: nobody is shown salons' ads");
-        } else if (this.adsVersion.compareTo(this.customerVersion) > 0) {
-            log.warn("app.policy.ads-version is later than app.policy.customer-version: nobody can agree to it yet, so nobody "
-                    + "is shown salons' ads");
-        }
-    }
-
-    /** Agreed to that version or a later one, in the customer app: agreeing in the partner app says nothing of ads. */
-    @Override
-    @Transactional(readOnly = true)
-    public boolean given(UUID userId) {
-        return adsVersion != null && store.hasSince(userId, CUSTOMER, adsVersion);
     }
 
     private static String checked(String name, String version) {

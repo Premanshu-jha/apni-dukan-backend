@@ -42,7 +42,7 @@ import java.util.function.BooleanSupplier;
  *
  * <p>A verdict is the picture's, or the words', not the card's. A no ends every other card of the salon with the same, also
  * one that passed a moment before; a yes of the AI never comes over a no; only our team's yes overturns one, on every card. What
- * our team took off ends only the cards with it: that says nothing of the picture beside a bad link.
+ * our team took off ends only the cards with it: that says nothing of the rest of the card.
  */
 @Service
 class CardVerdicts {
@@ -156,7 +156,7 @@ class CardVerdicts {
         DONE,
         /** Decided already, or he chose something else. */
         OVER,
-        /** But our team took the same picture, words, link or card off: that ended this one, and put-back comes first. */
+        /** But our team took the same picture, words or card off: that ended this one, and put-back comes first. */
         TAKEN_OFF
     }
 
@@ -350,7 +350,6 @@ class CardVerdicts {
             body = "_ON".equals(what) ? switch (card.kind()) {
                 case NEXT_VISIT -> "It goes with every come-back reminder.";
                 case BIRTHDAY -> "It goes with every birthday wish.";
-                case NEW_PEOPLE -> "New people nearby see it in turn with other salons.";
             }
                     : "We checked it. Open your card to see when it goes out.";
             values = "_ON".equals(what) ? Map.of("where", Text.of("cardCheck.on." + card.kind().name())) : Map.of();
@@ -361,7 +360,6 @@ class CardVerdicts {
                 default -> switch (card.kind()) {
                     case NEXT_VISIT -> "Your reminder goes with words only for now.";
                     case BIRTHDAY -> "Your wish goes with words only for now.";
-                    case NEW_PEOPLE -> "New people nearby don't see a card for now.";
                 };
             } + " See why.";
             values = Map.of("now", Text.of("cardCheck." + meanwhile));

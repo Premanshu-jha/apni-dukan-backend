@@ -7,7 +7,6 @@ import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.domain.CardLine;
 import in.apnidukan.salon.domain.RatingTag;
 import in.apnidukan.salon.domain.RegistrationKind;
-import in.apnidukan.salon.domain.SocialLink;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -36,7 +35,7 @@ public final class SalonWebPageViews {
      * @param insidePhotoUrls   as frontPhotoUrl, at most 6, in order
      * @param previewPhotoUrl   the picture for a link's preview; null: none may be used
      * @param card              the salon's own card for the next visit, while it goes with its reminders; null: none
-     * @param link              the salon's video or page, with that card; null: none
+     * @param link              always null: the website of before V308 reads it
      * @param shopNumber        for the Play Store link only
      * @param day               only when a day or a service was asked for
      * @param keepSeconds       how long this answer may be kept
@@ -55,7 +54,7 @@ public final class SalonWebPageViews {
     public record WebPage(UUID id, String name, String area, String city, SalonCategory category, WebRating rating,
                           WebHours hours, boolean takingBookings, Instant pausedUntil, String mapLink,
                           List<WebService> services, WebRegistration registration, String frontPhotoUrl,
-                          List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, SocialLink link,
+                          List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, String link,
                           long shopNumber, WebDay day, long keepSeconds, WebAddress address, SalonLevel level,
                           BrandShown brand, List<WebPraise> praise, List<WebWeekday> week, List<LocalDate> holidays,
                           LocalDate today, LocalDate bookableUntil, boolean timesBusy) {

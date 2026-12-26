@@ -37,7 +37,7 @@ public enum CardRefusal {
     /** Our team: another reason. */
     OTHER(null, true, CardPart.PICTURE, CardPart.WORDS),
     /**
-     * Our team took a card of his off for its picture, words, link, or our rules while this one, with the same, was being
+     * Our team took a card of his off for its picture, words, or our rules while this one, with the same, was being
      * checked (CardOffReason, by the same names). The take-off counts itself; this doesn't, and put-back ends it.
      */
     PICTURE(null, false, CardPart.CARD),

@@ -130,7 +130,7 @@ public class SalonCardDesk {
     }
 
     /**
-     * Takes the card off everywhere, with every other of this salon that has the same picture, words or link. Again:
+     * Takes the card off everywhere, with every other of this salon that has the same picture or words. Again:
      * nothing changes and nobody is told twice. 404 CARD_NOT_FOUND, 400 when it has no such part.
      */
     @Transactional
@@ -139,7 +139,7 @@ public class SalonCardDesk {
         SalonCard card = find(cardId);
         CardContent c = card.content();
         if (reason == CardOffReason.PICTURE && c.photoFileId() == null || reason == CardOffReason.WORDS && c.words() == null
-                || reason == CardOffReason.LINK && c.link() == null) {
+                || reason == CardOffReason.LINK) {
             throw SalonCalendar.invalid("reason", "this card has none");
         }
         memberships.lockOwner(card.shopId(), card.ownerId());   // one after the other with a save of his
@@ -217,13 +217,11 @@ public class SalonCardDesk {
                 switch (c.kind()) {
                     case NEXT_VISIT -> "Your card for the next visit";
                     case BIRTHDAY -> "Your birthday card";
-                    case NEW_PEOPLE -> "Your card for new people nearby";
                 } + " doesn't go out any more: " + why
                         + ". Choose another one, or write to us if this is a mistake.", PAGE, Map.of())
                 .in(OFF_TYPE, Map.of("card", Text.of(switch (c.kind()) {
                     case NEXT_VISIT -> "card.nextVisit";
                     case BIRTHDAY -> "card.birthday";
-                    case NEW_PEOPLE -> "card.newPeople";
                 }),
                         "reason", Text.of("cardOff." + reason.name())));
     }
@@ -254,7 +252,7 @@ public class SalonCardDesk {
             SalonCard c = s.card();
             CardContent x = c.content();
             return new TeamCard(c.id(), c.shopId(), s.salonName(), s.shopCode(), c.kind(), x.design(), x.line(), x.words(),
-                    x.photoFileId() == null ? null : urls.get(x.photoFileId()), x.madeWithAi(), x.link(), c.current(), c.on(),
+                    x.photoFileId() == null ? null : urls.get(x.photoFileId()), x.madeWithAi(), null, c.current(), c.on(),
                     c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport(), s.fineAt(), c.hiddenAt());
         }).toList();
     }

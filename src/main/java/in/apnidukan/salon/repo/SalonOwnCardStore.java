@@ -5,7 +5,6 @@ import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
 import in.apnidukan.salon.domain.CardOffReason;
 import in.apnidukan.salon.domain.SalonCard;
-import in.apnidukan.salon.domain.SocialLink;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -20,7 +19,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * The salon_cards table (V290): the versions of a salon's own cards. A version's content never changes. Only versions its
@@ -34,7 +32,7 @@ public class SalonOwnCardStore {
             + "AND m.user_id = c.owner_id AND m.role = 'OWNER')";
 
     private static final String COLUMNS = "SELECT c.id, c.shop_id, c.kind, c.owner_id, c.design, c.line, c.words, "
-            + "c.photo_file_id, c.made_with_ai, c.show_phone, c.link, c.link_site, c.link_page, c.services, c.check_state, c.is_current, c.on_since, "
+            + "c.photo_file_id, c.made_with_ai, c.show_phone, c.check_state, c.is_current, c.on_since, "
             + "c.created_at, c.taken_off_at, c.taken_off_reason, c.hidden_at FROM salon_cards c ";
 
     /** The salon's ({@code s}) front photo as customers see it, as ShopDirectory gives it. */
@@ -74,14 +72,12 @@ public class SalonOwnCardStore {
     private void insert(SalonCard c, boolean next, boolean nextOn) {
         CardContent x = c.content();
         jdbc.update("INSERT INTO salon_cards (id, shop_id, kind, owner_id, design, line, words, photo_file_id, "
-                        + "made_with_ai, show_phone, link, link_site, link_page, check_state, is_current, is_on, on_since, created_at, ai_found, "
-                        + "is_next, next_on, services) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, false, ?, ?, string_to_array(?, ',')::uuid[])",
+                        + "made_with_ai, show_phone, check_state, is_current, is_on, on_since, created_at, ai_found, "
+                        + "is_next, next_on) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, false, ?, ?)",
                 c.id(), c.shopId(), c.kind().name(), c.ownerId(), x.design(), name(x.line()), x.words(),
-                x.photoFileId(), x.madeWithAi(), x.showPhone(), x.link() == null ? null : x.link().url(),
-                x.link() == null ? null : x.link().site().name(), x.link() == null ? null : x.link().page().name(),
-                c.check().name(), c.current(), c.on(), at(c.onSince()), at(c.createdAt()), next, nextOn,
-                x.services().stream().map(UUID::toString).collect(Collectors.joining(",")));
+                x.photoFileId(), x.madeWithAi(), x.showPhone(),
+                c.check().name(), c.current(), c.on(), at(c.onSince()), at(c.createdAt()), next, nextOn);
     }
 
     // ---------- the next card: not checked yet, or refused ----------
@@ -267,38 +263,6 @@ public class SalonOwnCardStore {
                 rs -> rs.next() ? rs.getObject(1, UUID.class) : null, chosen, chosen, shopId);
     }
 
-    /**
-     * An ad that may be shown at this moment.
-     * @param photoFileId as {@link #photoNow}
-     * @param madeWithAi  that photo must say so
-     */
-    public record Ad(SalonCard card, UUID photoFileId, boolean madeWithAi) {
-    }
-
-    /**
-     * The ads of these salons that are on: checked, not taken off or hidden, of a live salon and its present owner. Whether the plan has
-     * it, and whether the salon can be booked, aren't asked here. One statement, by uq_salon_cards_current.
-     */
-    public Map<UUID, Ad> ads(java.util.Collection<UUID> shopIds) {
-        Map<UUID, Ad> out = new java.util.HashMap<>();
-        if (shopIds.isEmpty()) {
-            return out;
-        }
-        jdbc.query("SELECT c.*, p.photo_now, p.photo_now IS NOT NULL AND EXISTS (SELECT 1 FROM salon_cards a "
-                + "WHERE a.shop_id = c.shop_id AND a.photo_file_id = p.photo_now AND a.made_with_ai AND (a.is_current "
-                + "OR a.ai_found)) AS photo_ai FROM salon_cards c JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL (SELECT "
-                + "CASE WHEN c.photo_file_id IS NULL OR c.design = 0 OR EXISTS (SELECT 1 FROM shop_photos i WHERE i.shop_id = s.id "
-                + "AND i.file_id = c.photo_file_id AND i.kind = 'INSIDE' AND i.shown) THEN c.photo_file_id ELSE " + FRONT
-                + " END AS photo_now) p WHERE c.shop_id = ANY (?) AND c.kind = 'NEW_PEOPLE' AND c.is_current AND c.is_on "
-                + "AND c.check_state = 'OK' AND c.taken_off_at IS NULL AND c.hidden_at IS NULL AND s.status = 'APPROVED' AND "
-                + BY_ITS_OWNER,
-                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())), rs -> {
-                    out.put(rs.getObject("shop_id", UUID.class), new Ad(read(rs), rs.getObject("photo_now", UUID.class),
-                            rs.getBoolean("photo_ai")));
-                });
-        return out;
-    }
-
     private boolean exists(String sql, UUID shopId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(sql, Boolean.class, shopId));
     }
@@ -327,7 +291,6 @@ public class SalonOwnCardStore {
             out.put("kind", c.kind().name());
             out.put("design", c.content().design());
             out.put("words", c.content().words());
-            out.put("link", c.content().link() == null ? null : c.content().link().url());
             return out;
         }, shopId);
         jdbc.update("UPDATE salon_card_checks k SET " + NOT_CHECKED + " WHERE k.shop_id = ? AND " + OPEN, shopId);
@@ -343,16 +306,15 @@ public class SalonOwnCardStore {
     }
 
     /**
-     * Off: this version, and every other of its salon and owner with the same picture, words or link (by the reason).
+     * Off: this version, and every other of its salon and owner with the same picture or words (by the reason).
      * Returns those that were still seen, as they were.
      */
     public List<SalonCard> takeOff(SalonCard c, CardOffReason reason, UUID by, Instant now) {
         List<SalonCard> off = jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.owner_id = ? AND c.taken_off_at IS NULL "
                         + "AND c.ended_at IS NULL AND NOT c.is_next AND (c.id = ? OR (? = 'PICTURE' AND c.photo_file_id = ?) "
-                        + "OR (? = 'WORDS' AND c.words = ?) OR (? = 'LINK' AND c.link = ?)) ORDER BY c.id FOR UPDATE",
+                        + "OR (? = 'WORDS' AND c.words = ?)) ORDER BY c.id FOR UPDATE",
                 (rs, i) -> read(rs), c.shopId(), c.ownerId(), c.id(), reason.name(), c.content().photoFileId(),
-                reason.name(), c.content().words(), reason.name(),
-                c.content().link() == null ? null : c.content().link().url());
+                reason.name(), c.content().words());
         jdbc.update("UPDATE salon_cards SET taken_off_at = ?, taken_off_by = ?, taken_off_reason = ?, is_on = false, "
                 + "on_since = NULL WHERE id = ANY (?)", ps -> {
                     ps.setObject(1, at(now));
@@ -553,23 +515,16 @@ public class SalonOwnCardStore {
 
     private static SalonCard read(ResultSet rs) throws SQLException {
         String line = rs.getString("line");
-        String link = rs.getString("link");
         Instant off = instant(rs, "taken_off_at");
         return new SalonCard(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
                 CardKind.valueOf(rs.getString("kind")), rs.getObject("owner_id", UUID.class),
                 new CardContent(rs.getInt("design"), line == null ? null : CardLine.valueOf(line),
                         rs.getString("words"), rs.getObject("photo_file_id", UUID.class), rs.getBoolean("made_with_ai"),
-                        rs.getBoolean("show_phone"),
-                        link(link, rs.getString("link_site"), rs.getString("link_page")),
-                        List.of((UUID[]) rs.getArray("services").getArray())),
+                        rs.getBoolean("show_phone")),
                 SalonCard.Check.valueOf(rs.getString("check_state")), rs.getBoolean("is_current"),
                 instant(rs, "on_since"), instant(rs, "created_at"),
                 off == null ? null : new SalonCard.TakenOff(off, CardOffReason.valueOf(rs.getString("taken_off_reason"))),
                 instant(rs, "hidden_at"));
-    }
-
-    static SocialLink link(String url, String site, String page) {
-        return url == null ? null : new SocialLink(SocialLink.Site.valueOf(site), SocialLink.Page.valueOf(page), url);
     }
 
     static Instant instant(ResultSet rs, String column) throws SQLException {
