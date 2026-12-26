@@ -103,8 +103,8 @@ public class SalonOwnCards {
     }
 
     /** Zero-width (non-)joiners: Telugu and Hindi keyboards put them inside words. */
-    private static final Pattern JOINERS = Pattern.compile("[\\u200C\\u200D]");
-    private static final Pattern LOOSE_JOINERS = Pattern.compile(
+    static final Pattern JOINERS = Pattern.compile("[\\u200C\\u200D]");
+    static final Pattern LOOSE_JOINERS = Pattern.compile(
             "(?<![\\p{L}\\p{M}])[\\u200C\\u200D]+|[\\u200C\\u200D]+(?![\\p{L}\\p{M}])");
 
     private final SalonAccess access;

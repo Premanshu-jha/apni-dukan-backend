@@ -180,7 +180,7 @@ public class CardCheckJob {
     }
 
     /** What to do after an answer; a doubt is one about a child, left by the smaller model, also by not answering. */
-    private enum Next {
+    enum Next {
         NOTHING, BIGGER, BIGGER_WITH_DOUBT;
 
         static Next bigger(boolean doubt) {
