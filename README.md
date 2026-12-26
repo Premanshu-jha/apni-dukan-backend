@@ -2617,7 +2617,7 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 
 | Our team: support people and super admins (403 `SUPPORT_ONLY`) | |
 | --- | --- |
-| `GET /admin/salon-checks/counts` | `{photos, words, womenStaff, numbers}`: how much waits, for the numbers beside "Salon checks" |
+| `GET /admin/salon-checks/counts` | `{photos, words, womenStaff, numbers, prices}`: how much waits, for the numbers beside "Salon checks" |
 | `GET /admin/salon-checks/salons/{shopId}/decisions` | everything we decided about a salon's page: who, when, why |
 | `GET /admin/salon-checks/words`, `POST …/words/{id}/yes`, `…/no` `{reason}` | own words a person must decide on: `[{id, shopId, salonName, shopCode, words, why, since}]`. 404 `CHECK_NOT_FOUND`, 409 `CHECK_OVER` |
 | `GET /admin/salon-checks/women-staff`, `…/{shopId}` | `{shopId, salonName, category, state, women: [{staffId, name, saidYesAt}], complaint, hiddenAt, reply, repliedAt, decisions: [{about, item, decision, byName, note, at}]}` |
@@ -2655,6 +2655,19 @@ salon's setup; their links are one read together with the page's other photos, a
 - **What goes when:** a photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
   was wrong with it, so that the same picture can't come back; what customers told us, 180 days after we decided, and with their account; all
   of it with the salon, or with an owner who leaves (the tick was his).
+
+### "Did you pay more?" (V307)
+
+After the stars: "Your booking was ₹250. Did you pay more?" `GET /bookings/{id}` has `priceQuestion` `{pricePaise, answer}`; null: don't ask
+(a "from" price, a walk-in, ₹0, not completed, too late to rate; also in lists). `POST /bookings/{id}/rating` takes `paidMore`: `NO`, `YES`,
+`ADDED_SERVICE`; left out, there is no answer, also when there was one, as with the comment. Where it isn't asked, nothing is kept.
+
+**Only our team sees it.** The salon isn't told, and its ratings say nothing of it. `GET /admin/salon-checks/prices` (403 `SUPPORT_ONLY`) has a
+salon once **three or more people, and at least 1 in 10 of the answers, say yes within 30 days**: `[{shopId, salonName, shopCode, people, yes,
+answers, askedAt, visits: [{bookingId, bookingNo, startsAt, pricePaise, services}], earlier}]`, without who said it. `POST …/prices/{shopId}`
+`{step, note}`: `ASKED` (we asked him in the chat; it stays), `EXPLAINED` (what was answered until now doesn't count any more), `LATER` (not
+for 30 days); 409 `PRICES_OVER`. Nothing happens to a salon by itself: it is a question, never proof. Kept 90 days, and no longer than the
+account or the salon.
 
 ### The number customers can call (V304)
 
@@ -4933,6 +4946,7 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `GET /salons/{id}/barbers` | each has `woman`; `choose` true for one alone who is a woman | customer app: "Woman" under her name; older apps show one person to choose |
 | `GET /salons/list` | `knownFor` filled; `womenStaff=true` finds salons | — |
 | `GET /salon/staff` | each has `woman` | partner app: "Woman" under her name |
+| `GET /bookings/{id}`, `POST /bookings/{id}/rating` | `priceQuestion`; `paidMore` | customer app: the price box under the stars, while `priceQuestion` isn't null. **Not before the backend is live:** an older server refuses `paidMore` |
 | `POST /files` (`WORK_PHOTO`), `/salon/page/photos…` | new; see "Our work" (V305) | partner app: "Our work" |
 | `GET /salons/{id}`, `POST /salons/{id}/work-photos/{photoId}/reports` | `workPhotos`; new | customer app: "Our work", and "Something wrong with this photo" |
 | `/salon/public-number…` | new; see "The number customers can call" (V304) | partner app: the question in Salon details, and the card on Today while `needsAnswer` |
@@ -6112,6 +6126,9 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 **V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
 Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask
 whether she works).
+
+**V307** ("Did you pay more?"): two new, empty tables. Rolled back, an older server refuses a rating that sends `paidMore` (400), so the
+customer app goes back first.
 
 **V305, V306** (work photos): two new, empty tables, and an index on `files` CONCURRENTLY (as V24). Rolled back, an older server ignores
 them; it can't read a file of the purpose `WORK_PHOTO`, so a shop's own file list and a closing on it would fail for a salon that has some:

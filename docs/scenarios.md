@@ -2356,3 +2356,18 @@ Tests: `WPH` = `WorkPhotosIntegrationTest`.
 | 54.19 | The owner leaves; the salon closes | His photos go; rows and files go with it | WPH `aLeavingOwner…`; read in the code | OK-tested |
 | 54.20 | The bigger picture of a hidden photo is open on somebody's phone | Its link works at most 30 more minutes | read in the code | INCONVENIENCE |
 | 54.21 | A photo with somebody under 18 that nobody reports | The AI isn't asked anybody's age: only the tick, our team and reports find it | — | GAP (Pooja, Nikhil) |
+
+## 55. "Did you pay more?" (V307)
+
+Tests: `PAI` = `PriceAnswersIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 55.1 | A completed booking with one price; answered, twice, changed, taken back | Asked with the price; one answer, the last; none | PAI `itIsAsked…` | OK-tested |
+| 55.2 | The owner opens his ratings and messages | Nothing of it | same | OK-tested |
+| 55.3 | A "from" price, ₹0, a missed booking, 15 days later; sent all the same | Not asked; nothing is kept | PAI `itIsNotAsked…` | OK-tested |
+| 55.4 | Three yeses of two people; of three; 4 in 40; 4 in 41 | No; our team sees it; still; no more | PAI `ourTeamSees…` | OK-tested |
+| 55.5 | Our team opens it | The visits, never who said it; an owner or a customer: 403 | same | OK-tested |
+| 55.6 | Asked twice; later; explained, and new answers | 409; back after 30 days; only the new ones count | PAI `askedExplained…` | OK-tested |
+| 55.7 | 31 days; 90 days | Don't count; deleted | PAI `answersGo…` | OK-tested |
+| 55.8 | An older app changes a rating | The answer goes, as for one that was taken off | read in the code | INCONVENIENCE |
