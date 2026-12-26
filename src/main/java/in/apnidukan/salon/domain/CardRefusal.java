@@ -43,7 +43,11 @@ public enum CardRefusal {
     PICTURE(null, false, CardPart.CARD),
     WORDS(null, false, CardPart.CARD),
     LINK(null, false, CardPart.CARD),
-    RULES(null, false, CardPart.CARD);
+    RULES(null, false, CardPart.CARD),
+    /** Of a work photo on the salon's page only, where nobody under 18 may be at all: our team saw it. */
+    UNDER_18,
+    /** Of a work photo only: a card may say "Made with AI", but a picture isn't the salon's work. */
+    MADE_WITH_AI;
 
     private final String field;
     private final boolean counts;
@@ -53,6 +57,17 @@ public enum CardRefusal {
         this.field = field;
         this.counts = counts;
         this.parts = EnumSet.of(first, more);
+    }
+
+    CardRefusal() {
+        this.field = null;
+        this.counts = true;
+        this.parts = EnumSet.noneOf(CardPart.class);
+    }
+
+    /** Whether a work photo can be refused for this. */
+    public boolean ofWorkPhoto() {
+        return parts.isEmpty() || of(CardPart.PICTURE);
     }
 
     /** Its name in the AI's answer; null: not asked. */

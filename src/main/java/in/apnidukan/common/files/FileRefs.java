@@ -100,7 +100,7 @@ public interface FileRefs {
 
     /**
      * @param shopId      null for a ticket file (it belongs to a person)
-     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, CARD_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
+     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, CARD_PHOTO, WORK_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
      *                    PRODUCT_PHOTO
      * @param contentType e.g. image/jpeg
      * @param uploadedBy  who sent it

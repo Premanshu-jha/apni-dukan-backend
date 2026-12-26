@@ -194,8 +194,12 @@ public class FileRefService implements FileRefs {
         if (!missing.isEmpty()) {
             for (StoredFile f : repository.findAllById(missing)) {
                 String key = f.isSmall() && !f.isLocked() ? SmallPhotos.keyOf(f.getStorageKey()) : null;
-                String url = key == null ? NONE : storage.signedLinkAt(key, hour, linkValidity);
-                smalls.put(f.getId(), new Cached(url, hour));
+                boolean brief = brief(f);
+                String url = key == null ? NONE : brief ? storage.signedLinkAt(key, quarter(), OWN_PICTURE)
+                        : storage.signedLinkAt(key, hour, linkValidity);
+                if (!brief) {
+                    smalls.put(f.getId(), new Cached(url, hour));
+                }
                 if (key != null) {
                     out.put(f.getId(), url);
                 }
@@ -288,7 +292,7 @@ public class FileRefService implements FileRefs {
     static final java.util.Set<in.apnidukan.files.domain.FilePurpose> PROFILE = java.util.EnumSet.of(
             in.apnidukan.files.domain.FilePurpose.SHOP_PHOTO, in.apnidukan.files.domain.FilePurpose.OWNER_PHOTO,
             in.apnidukan.files.domain.FilePurpose.STAFF_PHOTO, in.apnidukan.files.domain.FilePurpose.CARD_PHOTO,
-            in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
+            in.apnidukan.files.domain.FilePurpose.WORK_PHOTO, in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
             in.apnidukan.files.domain.FilePurpose.REG_DOC);
 
     @Override
@@ -348,12 +352,22 @@ public class FileRefService implements FileRefs {
         return c != null && c.hour().equals(hour) ? c.url() : null;
     }
 
+    /** An owner's own picture, on a card or of his work: it may be hidden or locked away at any moment, so its links are short. */
+    private static boolean brief(StoredFile file) {
+        return file.getPurpose() == in.apnidukan.files.domain.FilePurpose.CARD_PHOTO
+                || file.getPurpose() == in.apnidukan.files.domain.FilePurpose.WORK_PHOTO;
+    }
+
+    /** The start of this quarter of an hour: links asked for within it are the same. */
+    private Instant quarter() {
+        Instant now = clock.instant();
+        return now.minusSeconds(Math.floorMod(now.getEpochSecond(), 900)).truncatedTo(ChronoUnit.SECONDS);
+    }
+
     private String sign(StoredFile file, Instant hour) {
-        if (file.getPurpose() == in.apnidukan.files.domain.FilePurpose.CARD_PHOTO) {
-            // Only this kind can be locked away: always read again, so no server goes on giving its link
-            Instant now = clock.instant();
-            return storage.signedLinkAt(file.getStorageKey(), now.minusSeconds(Math.floorMod(now.getEpochSecond(), 900))
-                    .truncatedTo(ChronoUnit.SECONDS), OWN_PICTURE);
+        if (brief(file)) {
+            // Only these kinds can be locked away: always read again, so no server goes on giving its link
+            return storage.signedLinkAt(file.getStorageKey(), quarter(), OWN_PICTURE);
         }
         String url = storage.signedLinkAt(file.getStorageKey(), hour, linkValidity);
         cache.put(file.getId(), new Cached(url, hour));

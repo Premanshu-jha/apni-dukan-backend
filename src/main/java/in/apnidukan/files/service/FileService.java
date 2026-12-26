@@ -169,7 +169,7 @@ public class FileService {
             try {
                 byte[] original = upload.getBytes();
                 cleaned = photos.clean(original);   // a few at a time per server
-                madeWithAi = purpose == FilePurpose.CARD_PHOTO && AiMark.in(original);   // gone from the clean one
+                madeWithAi = OWNERS_OWN.contains(purpose) && AiMark.in(original);   // gone from the clean one
             } catch (IOException e) {
                 throw new UncheckedIOException("Could not read the uploaded file", e);
             }
@@ -297,9 +297,9 @@ public class FileService {
         if (purpose == FilePurpose.SHOP_VIDEO && !"OWNER".equals(user.role())) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the shop owner can open the salon video.");
         }
-        if (purpose == FilePurpose.CARD_PHOTO && !"OWNER".equals(user.role())) {
+        if (OWNERS_OWN.contains(purpose) && !"OWNER".equals(user.role())) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY",
-                    "Only the shop owner can add or open a picture for the salon's card.");
+                    "Only the shop owner can add or open a picture for the salon's cards and page.");
         }
         if (purpose == FilePurpose.REG_DOC && !"OWNER".equals(user.role())) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY",
@@ -384,8 +384,11 @@ public class FileService {
     private static boolean isPhotoPurpose(FilePurpose purpose) {
         return purpose == FilePurpose.SHOP_PHOTO || purpose == FilePurpose.OWNER_PHOTO
                 || purpose == FilePurpose.STAFF_PHOTO || purpose == FilePurpose.PRODUCT_PHOTO
-                || purpose == FilePurpose.CARD_PHOTO;
+                || OWNERS_OWN.contains(purpose);
     }
+
+    /** What an owner shows customers in his own name: checked, and perhaps made with AI. */
+    private static final java.util.Set<FilePurpose> OWNERS_OWN = java.util.EnumSet.of(FilePurpose.CARD_PHOTO, FilePurpose.WORK_PHOTO);
 
     /** A kirana's bill and pack photos: their own daily limit. */
     private static final java.util.Set<FilePurpose> STOCK_PHOTOS = java.util.EnumSet.of(FilePurpose.BILL,

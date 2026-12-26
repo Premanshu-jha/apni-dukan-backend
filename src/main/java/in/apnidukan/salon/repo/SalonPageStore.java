@@ -42,6 +42,8 @@ public class SalonPageStore {
         Map<UUID, PublicPage> out = new HashMap<>();
         shopIds.forEach(id -> out.put(id, PublicPage.EMPTY));
         jdbc.query("SELECT a.id, p.ready_line, p.own_words, p.known_for, p.ticks, p.landmark, g.price_group, "
+                + "ARRAY(SELECT concat_ws(',', o.id, o.file_id, o.service_id) FROM salon_work_photos o WHERE o.shop_id = p.shop_id AND "
+                + "o.state = 'ON' AND o.removed_at IS NULL ORDER BY o.place, o.created_at, o.id) AS photos, "
                 + "CASE WHEN p.women_hidden_at IS NULL AND NOT p.women_stopped THEN " + WOMEN.formatted("a.id") + " END AS women "
                 + "FROM unnest(?) AS a(id) LEFT JOIN salon_pages p ON p.shop_id = a.id LEFT JOIN salon_price_groups g "
                 + "ON g.shop_id = a.id WHERE p.shop_id IS NOT NULL OR g.price_group IS NOT NULL",
@@ -49,7 +51,7 @@ public class SalonPageStore {
                 rs -> {
                     out.put(rs.getObject("id", UUID.class), new PublicPage(rs.getString("ready_line"), rs.getString("own_words"),
                             uuids(rs, "known_for"), ticks(rs), new HashSet<>(uuids(rs, "women")), rs.getString("landmark"),
-                            PriceGroup.of((Number) rs.getObject("price_group"))));
+                            PriceGroup.of((Number) rs.getObject("price_group")), photos(rs)));
                 });
         return out;
     }
@@ -251,6 +253,13 @@ public class SalonPageStore {
                 uuids(rs, "women"), SalonOwnCardStore.instant(rs, "women_hidden_at"), rs.getString("women_complaint"),
                 rs.getString("women_reply"), SalonOwnCardStore.instant(rs, "women_replied_at"), rs.getBoolean("women_stopped"),
                 rs.getObject("women_off", UUID.class), rs.getLong("version"));
+    }
+
+    private static List<PublicPage.Photo> photos(ResultSet rs) throws SQLException {
+        return Arrays.stream((String[]) rs.getArray("photos").getArray()).map(p -> {
+            String[] ids = p.split(",");
+            return new PublicPage.Photo(UUID.fromString(ids[0]), UUID.fromString(ids[1]), UUID.fromString(ids[2]));
+        }).toList();
     }
 
     private static List<UUID> uuids(ResultSet rs, String column) throws SQLException {

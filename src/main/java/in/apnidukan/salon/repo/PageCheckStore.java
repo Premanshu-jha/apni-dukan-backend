@@ -32,15 +32,21 @@ public class PageCheckStore {
 
     /** @param readyAt when the AI may look; null: once the salon was approved */
     public void add(PageCheck c, String wordsPrint, Instant readyAt) {
-        jdbc.update("INSERT INTO salon_page_checks (id, shop_id, owner_id, photo, words_print, state, why_person, person_since, ready_at, "
-                        + "due_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", c.id(), c.shopId(), c.ownerId(), c.photo(), wordsPrint,
-                c.state().name(), c.whyPerson() == null ? null : c.whyPerson().name(), at(c.personSince()), at(readyAt),
+        jdbc.update("INSERT INTO salon_page_checks (id, shop_id, owner_id, photo, words_print, state, reason, decided_at, decided_by, ready_at, "
+                        + "due_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", c.id(), c.shopId(), c.ownerId(), c.photo(), wordsPrint,
+                c.state().name(), c.reason() == null ? null : c.reason().name(), at(c.decidedAt()), c.decidedAt() == null ? null
+                        : CardCheck.By.CODE.name(), at(readyAt),
                 at(c.createdAt()), at(c.createdAt()));
     }
 
     public Optional<PageCheck> find(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_page_checks k WHERE k.id = ?", (rs, i) -> read(rs), id).stream()
                 .findFirst();
+    }
+
+    public List<PageCheck> findAll(List<UUID> ids) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_page_checks k WHERE k.id = ANY (?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", ids.toArray())), (rs, i) -> read(rs));
     }
 
     /** Nobody waits for it any more; a refusal stays one. */
@@ -88,8 +94,11 @@ public class PageCheckStore {
                         + "salon_page_checks WHERE state = 'WAITING' AND ready_at IS NOT NULL AND due_at <= ? ORDER BY due_at, id LIMIT ? "
                         + "FOR UPDATE SKIP LOCKED) d, shops s WHERE k.id = d.id AND s.id = k.shop_id RETURNING " + COLUMNS
                         + ", k.second, k.doubt, k.tries, k.begun, k.failures, k.unusable, s.name AS salon_name, (SELECT p.next_words "
-                        + "FROM salon_pages p WHERE p.shop_id = k.shop_id AND p.next_check = k.id) AS words",
-                (rs, i) -> new Taken(read(rs), rs.getString("salon_name"), rs.getString("words"), null, null, rs.getBoolean("second"),
+                        + "FROM salon_pages p WHERE p.shop_id = k.shop_id AND p.next_check = k.id) AS words, (SELECT p.file_id FROM "
+                        + "salon_work_photos p WHERE p.id = k.photo) AS file, (SELECT f.storage_key FROM salon_work_photos p JOIN files f "
+                        + "ON f.id = p.file_id WHERE p.id = k.photo) AS storage_key",
+                (rs, i) -> new Taken(read(rs), rs.getString("salon_name"), rs.getString("words"),
+                        rs.getObject("file", UUID.class), rs.getString("storage_key"), rs.getBoolean("second"),
                         rs.getBoolean("doubt"), rs.getInt("tries"), rs.getInt("begun"), rs.getInt("failures"), rs.getInt("unusable")),
                 at(until), at(now), most);
     }
@@ -158,6 +167,31 @@ public class PageCheckStore {
                 at(now), id) == 1;
     }
 
+    /** Of these refusals, those he can still ask about. */
+    public java.util.Set<UUID> canAsk(List<UUID> ids) {
+        return ids.isEmpty() ? java.util.Set.of() : new java.util.HashSet<>(jdbc.query("SELECT id FROM salon_page_checks WHERE id = ANY (?) "
+                + "AND state = 'REFUSED' AND asked_at IS NULL", ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", ids.toArray())),
+                (rs, i) -> rs.getObject(1, UUID.class)));
+    }
+
+    /** Our team took a photo off, or keeps it off. {@code counts} false: with no mark against the salon. */
+    public void takenOff(UUID id, UUID by, CardRefusal why, boolean counts, Instant now) {
+        jdbc.update("UPDATE salon_page_checks SET state = 'REFUSED', decided_by = 'TEAM', decided_user = ?, decided_at = ?, reason = ?, counts "
+                + "= ?, asked_at = COALESCE(asked_at, ?) WHERE id = ?", by, at(now), why.name(), counts, at(now), id);
+    }
+
+    /** Our team put it back. */
+    public void putBack(UUID id, UUID by, Instant now) {
+        jdbc.update("UPDATE salon_page_checks SET state = 'PASSED', decided_by = 'TEAM', decided_user = ?, decided_at = ?, reason = NULL, "
+                + "counts = false WHERE id = ?", by, at(now), id);
+    }
+
+    /** Whether our team took a photo of this salon or person off since then: the next ones are for a person too. */
+    public boolean takenOffSince(UUID shopId, UUID ownerId, Instant since) {
+        return !jdbc.queryForList("SELECT 1 FROM salon_page_checks WHERE (shop_id = ? OR owner_id = ?) AND photo IS NOT NULL AND decided_by = "
+                + "'TEAM' AND state = 'REFUSED' AND counts AND decided_at >= ? LIMIT 1", Integer.class, shopId, ownerId, at(since)).isEmpty();
+    }
+
     /** @param words what waits, for his own words */
     public record ForTeam(PageCheck check, String salonName, long shopCode, String words) {
     }
@@ -187,10 +221,11 @@ public class PageCheckStore {
 
     // ---------- the end ----------
 
-    /** Up to {@code most} from before then; one still open stays. */
+    /** Up to {@code most} from before then; one still open stays, and one of a photo that is still on its owner's page. */
     public int purge(Instant before, int most) {
         return jdbc.update("DELETE FROM salon_page_checks WHERE id IN (SELECT id FROM salon_page_checks WHERE created_at < ? AND "
-                + "COALESCE(decided_at, created_at) < ? AND state NOT IN ('WAITING', 'PERSON') LIMIT ? FOR UPDATE SKIP LOCKED)", at(before),
+                + "COALESCE(decided_at, created_at) < ? AND state NOT IN ('WAITING', 'PERSON') AND NOT EXISTS (SELECT 1 FROM salon_work_photos p "
+                + "WHERE p.id = salon_page_checks.photo AND p.removed_at IS NULL) LIMIT ? FOR UPDATE SKIP LOCKED)", at(before),
                 at(before), most);
     }
 

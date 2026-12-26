@@ -67,8 +67,8 @@ CREATE INDEX ix_salon_page_decisions_shop ON salon_page_decisions (shop_id, id);
 
 -- ============ 2. The check of own words and work photos (PageCheckJob), by the same rules as own cards' (V291) ============
 --
--- Holds no picture and no words. photo NULL: it is about salon_pages.next_words. The columns mean what they mean in
--- salon_card_checks.
+-- Holds no picture and no words, only their fingerprints. photo NULL: it is about salon_pages.next_words; else the work photo. The
+-- columns mean what they mean in salon_card_checks.
 CREATE TABLE salon_page_checks (
     id            UUID          PRIMARY KEY,
     shop_id       UUID          NOT NULL REFERENCES shops (id),

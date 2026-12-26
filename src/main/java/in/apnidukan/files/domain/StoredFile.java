@@ -49,7 +49,7 @@ public class StoredFile {
     @Column(name = "duration_seconds")   // a voice message's length (V257); null for every other file
     private Integer durationSeconds;
 
-    @Column(name = "made_with_ai", nullable = false)   // the file said so (V291, AiMark); only looked for in CARD_PHOTO
+    @Column(name = "made_with_ai", nullable = false)   // the file said so (V291, AiMark); only looked for in CARD_PHOTO and WORK_PHOTO
     private boolean madeWithAi;
 
     /** Nobody gets a link, and the row can't be deleted (V291); written in SQL only (FileDeletionStore.lockAway). */

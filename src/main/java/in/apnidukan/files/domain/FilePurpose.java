@@ -11,6 +11,11 @@ public enum FilePurpose {
      * Nobody deletes it by hand: it goes by itself when no card has it (SalonCardCleanupJob).
      */
     CARD_PHOTO("cards"),
+    /**
+     * A photo of the salon's own work for its page ("Our work"). Only the owner uploads or opens it; customers see it once it is
+     * checked. Nobody deletes it by hand: it goes when he takes the photo off his page, or never sent it (WorkPhotos).
+     */
+    WORK_PHOTO("work"),
     /** A salon barber's photo (optional). */
     STAFF_PHOTO("staff"),
     /** A short video of the salon for the field team (registration); customers never see it. */
