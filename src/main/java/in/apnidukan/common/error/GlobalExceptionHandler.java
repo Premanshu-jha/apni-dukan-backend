@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -120,10 +121,12 @@ public class GlobalExceptionHandler {
      * else keeps working (see SessionRevocations).
      */
     @ExceptionHandler({DataAccessResourceFailureException.class, QueryTimeoutException.class,
-            CannotCreateTransactionException.class})
+            CannotCreateTransactionException.class, RedisSystemException.class})
     public ResponseEntity<ErrorResponse> handleUnavailable(Exception e) {
-        // CannotCreateTransactionException: no database connection to be had at the start of a transaction
-        log.error("A data store didn't answer, answered 503 SERVICE_BUSY: {}", e.getClass().getSimpleName());
+        // CannotCreateTransactionException: no database connection to be had at the start of a transaction. RedisSystemException: Redis isn't
+        // there and the command was refused at once (RedisSettings), or it answered that it can't (loading after a restart, full)
+        log.error("A data store didn't answer, answered 503 SERVICE_BUSY: {} ({})", e.getClass().getSimpleName(),
+                e.getCause() == null ? "no cause" : e.getCause().getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header("Retry-After", "5")
                 .body(ErrorResponse.of("SERVICE_BUSY", "We're having a short problem. Try again in a few seconds."));
     }

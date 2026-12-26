@@ -31,7 +31,7 @@ public class SalonListController {
     /**
      * 30 at a time; for the next page the same request with {@code cursor}, the page's {@code next}. {@code stayInGroup}: the customer tapped the tab {@code group} during this search, so it is
      * obeyed: only what is found in it, never another tab. 400 VALIDATION_FAILED on
-     * "lat", "q" (2 to 60 characters) or "cursor"; 429 TOO_MANY_REQUESTS past 60 pages a minute or 400 a day (and 30 new
+     * "lat", "q" (2 to 60 characters) or "cursor"; 429 TOO_MANY_REQUESTS past 60 pages a minute or 100 a day (and 30 new
      * searches a minute); 503 SERVICE_BUSY; each with Retry-After.
      */
     @GetMapping

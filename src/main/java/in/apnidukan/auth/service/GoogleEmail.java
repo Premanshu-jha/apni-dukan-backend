@@ -92,7 +92,7 @@ public class GoogleEmail {
                 }
             });
         } catch (GoogleIdTokens.Unavailable | org.springframework.data.redis.RedisConnectionFailureException
-                 | org.springframework.dao.QueryTimeoutException e) {
+                 | org.springframework.data.redis.RedisSystemException | org.springframework.dao.QueryTimeoutException e) {
             throw busy();
         }
     }
