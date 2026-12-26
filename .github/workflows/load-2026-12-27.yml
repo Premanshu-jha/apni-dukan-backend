@@ -1,0 +1,66 @@
+# NEVER MERGE. Throwaway branch ci/load-2026-12-27: Siddharth's load test of commit 880034fe on made-up people; delete the branch afterwards.
+name: Load test (throwaway)
+
+on:
+  push:
+    branches: [ci/load-2026-12-27]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-2026-12-27
+  cancel-in-progress: true
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgis/postgis:18-3.6
+        env:
+          POSTGRES_USER: owner
+          POSTGRES_PASSWORD: throwaway
+          POSTGRES_DB: apnidukan
+        ports: ['5432:5432']
+        options: --shm-size=1g --health-cmd "pg_isready -U owner" --health-interval 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+      storage:
+        image: adobe/s3mock:5.2.3
+        env:
+          COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: private-files,public-photos
+        ports: ['9090:9090']
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: owner
+      PGPASSWORD: throwaway
+      PGDATABASE: apnidukan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Names of the boxes
+        run: |
+          echo "PG_BOX=${{ job.services.postgres.id }}" >> "$GITHUB_ENV"
+          echo "REDIS_BOX=${{ job.services.redis.id }}" >> "$GITHUB_ENV"
+      - name: Build
+        run: bash load/build.sh
+      - name: Data
+        run: bash load/data.sh
+      - name: Runs A to F
+        run: bash load/runs.sh
+      - name: Run G, two servers
+        if: success() || failure()
+        run: bash load/g.sh
+      - name: Logs
+        if: always()
+        run: bash load/end.sh
