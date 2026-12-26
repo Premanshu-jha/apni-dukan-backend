@@ -2578,6 +2578,13 @@ A salon's group comes from its own list prices, never from the owner's choice. I
 | `PUT /admin/price-groups/{shopId}` | `{group, reason}`; `group` null or left out: none. Answers as above |
 | `POST /admin/price-groups/{shopId}/price-suggestions` | `{serviceId, pricePaise}` (from ₹1). Answers as above. 404 `SERVICE_NOT_FOUND` |
 
+**The old levels** (`shops.level`) stay for installed apps: they may send, read and filter by them, and our team's calls work.
+Nothing new reads them. Sending a salon for its visit needs none any more. A brand is still kept inside as `CITY_BRAND` or
+`BIG_BRAND` and approved by our team; the new apps send `brandName` and `branchName` without `level` to ask for one, and a blank
+`brandName` to say the salon is of none. How it ends: once no app from before this round is in use (Analytics, app versions; or the
+lowest allowed version is raised), `level` leaves the requests and answers and `GET /salons`, a migration adds
+`shops.brand_approved` in place of the two brand levels, and `level` and `level_requested` are dropped.
+
 ### Your salon's page (V303)
 
 What an owner tells customers of his salon. All of it optional, in every plan, from sign-up on; it never changes a place in the list.
@@ -2615,12 +2622,26 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 | `GET /admin/salon-checks/women-staff`, `…/{shopId}` | `{shopId, salonName, category, state, women: [{staffId, name, saidYesAt}], complaint, hiddenAt, reply, repliedAt, decisions: [{about, item, decision, byName, note, at}]}` |
 | `POST …/women-staff/{shopId}/hide` `{words}`, `/back`, `/take-off` `{note}` | 404 `SALON_NOT_FOUND`, 409 `WOMEN_STAFF_OVER` |
 
-**The old levels** (`shops.level`) stay for installed apps: they may send, read and filter by them, and our team's calls work.
-Nothing new reads them. Sending a salon for its visit needs none any more. A brand is still kept inside as `CITY_BRAND` or
-`BIG_BRAND` and approved by our team; the new apps send `brandName` and `branchName` without `level` to ask for one, and a blank
-`brandName` to say the salon is of none. How it ends: once no app from before this round is in use (Analytics, app versions; or the
-lowest allowed version is raised), `level` leaves the requests and answers and `GET /salons`, a migration adds
-`shops.brand_approved` in place of the two brand levels, and `level` and `level_requested` are dropped.
+### The number customers can call (V304)
+
+"Which number can customers call?" The owner chooses the number he signs in with, or another one. Which number customers are shown is one
+rule, `PublicNumberRule.shown`, and nothing else decides it: **with his agreement to a partner policy that says every customer sees it
+(`POLICY_PUBLIC_NUMBER_VERSION`; kept in `policy_consents` as every consent: when, which version, from where) and his answer, that number.
+Else as before this version**: none, or his own if he had asked for it with "Show my number"; and the salon goes on taking bookings.
+Change that last sentence there once the advocate has answered.
+
+`GET /salons/{id}` has it as `publicPhone` (and as `phone`, for older apps), `GET /bookings/{id}` as `publicPhone`, with `landmark`: 10
+digits, or 0 and 10 digits for a landline. One person sees at most 100 salons' numbers a day on salons' pages.
+
+| Call | The owner only (403 `OWNER_ONLY`), from sign-up on |
+| --- | --- |
+| `GET /salon/public-number` | `{needsAnswer, sameAsSignIn, number, landline, waiting: {number, landline} or null, refused, signInNumber, shown}`. `needsAnswer`: the card on Today; `shown`: customers see it (he answered and agreed) |
+| `PUT /salon/public-number` | `{sameAsSignIn: true}`: at once. `{number}`: a code by SMS, again when sent again. `{number, landline: true}`: our team calls once. What customers see stays until it is confirmed. 400 `INVALID_PHONE`; 429 `TOO_MANY_CODES` with `Retry-After` (5 a day for an account, and the codes' own limits) |
+| `POST /salon/public-number/confirm` | `{code}`. 400 `WRONG_CODE`, `CODE_EXPIRED`; 409 `NOTHING_TO_CONFIRM`; 429 `TOO_MANY_ATTEMPTS` |
+| `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since}]` |
+| `POST …/numbers/{shopId}/confirm`, `/not-theirs` | `{number}`: the one that was called. 409 `NUMBER_CHANGED` |
+
+The answer goes when its owner leaves the salon or the salon closes.
 
 ### Salon sign-up: level, brands, photos, no licence (V263–V266; round 2026-12)
 
@@ -4878,6 +4899,8 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `GET /salons/{id}/barbers` | each has `woman`; `choose` true for one alone who is a woman | customer app: "Woman" under her name; older apps show one person to choose |
 | `GET /salons/list` | `knownFor` filled; `womenStaff=true` finds salons | — |
 | `GET /salon/staff` | each has `woman` | partner app: "Woman" under her name |
+| `/salon/public-number…` | new; see "The number customers can call" (V304) | partner app: the question in Salon details, and the card on Today while `needsAnswer` |
+| `GET /salons/{id}`, `GET /bookings/{id}` | `publicPhone`; the booking also `landmark` | customer app: plain text, no call button |
 | `/admin/salon-checks…` | new | admin website: "Salon checks" |
 
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
@@ -5920,6 +5943,7 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
 | `SALON_LIST_AT_ONCE`, `SALON_LIST_SECONDS` | 10, 1 | `GET /salons/list`: reads at once on one server, and the longest one may take (then 503) |
 | `SALON_LIST_PAGES_PER_MINUTE`, `SALON_LIST_PAGES_PER_DAY` | 60, 400 | Its pages for one person (then 429) |
+| `POLICY_PUBLIC_NUMBER_VERSION` | none | The partner policy's date from which every customer sees the number the owner chose, once he agreed and chose; none: as before. The same date as `POLICY_PARTNER_VERSION` on the day those words go live, and left so afterwards |
 | `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. Its free times don't wait for it. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
@@ -6052,6 +6076,8 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 **V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
 Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask
 whether she works).
+
+**V304** (the number for customers): one new, empty table. Rolled back, an older server ignores it and shows no number.
 
 **V298–V302** (price groups, the city list, small photos): V298 and V299 make new tables and functions, nothing in use is touched
 but `users` and `salon_services` for the new keys (a moment). V300 puts triggers on `shops` and `salon_versions` (a moment each, at most

@@ -2310,3 +2310,21 @@ Tests: `SPG` = `SalonPageIntegrationTest`.
 | 52.22 | It wasn't true | Off; he can't tick again until we allow it | SPG `takenOff…` | OK-tested |
 | 52.23 | A person opens more than 200 salons a day | The page without names and faces | read in the code | OK-untested |
 | 52.24 | The salon closes for good | Its page, ticks and words are deleted | read in the code (`SalonPageStore.retire`) | OK-untested |
+
+## 53. The number customers can call (V304)
+
+Tests: `PNI` = `PublicNumberIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 53.1 | The owner never answered | As before: no number (or his own by "Show my number"), and bookings go on | PNI `withoutAnAnswer…` | OK-tested |
+| 53.2 | He answered, but agreed only to the old policy; then to the new one | Not shown; shown, also on the booking and to older apps | PNI `theSignInNumber…` | OK-tested |
+| 53.3 | He changes the number he signs in with | The new one is shown | same | OK-tested |
+| 53.4 | Another number: before its code, a wrong code, the right one, twice | The old one stays; 400 `WRONG_CODE`; shown; 409 `NOTHING_TO_CONFIRM` | PNI `anotherNumber…` | OK-tested |
+| 53.5 | The code of a number he replaced; another owner's | 400; 409 | PNI `aCodeIsFor…` | OK-tested |
+| 53.6 | A sixth code in a day, to any number | 429 with `Retry-After`; his own number always works | PNI `fiveCodes…` | OK-tested |
+| 53.7 | A landline: called and theirs, called and not, changed meanwhile, confirmed as a mobile | Shown; he is asked again; 409 `NUMBER_CHANGED`; never | PNI `aLandline…` | OK-tested |
+| 53.8 | Nothing, both, a wrong number; a helper; a customer in our team's list | 400; 403 | PNI `whatIsRefused…` | OK-tested |
+| 53.9 | A hand-over | The new owner is asked; the old one's number is never shown | PNI `aNewOwner…` | OK-tested |
+| 53.10 | Two phones answer at once | One answer, whole | PNI `ofTwoPhones…` | OK-tested |
+| 53.11 | Redis is down | No number on salons' pages (`OwnerNumbers`), shown on the booking; no code can be sent (503) | read in the code | OK-untested |
