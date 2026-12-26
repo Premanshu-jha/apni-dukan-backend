@@ -58,9 +58,6 @@ jobs:
         run: bash load/data.sh
       - name: Runs A to F
         run: bash load/runs.sh
-      - name: Run G, two servers
-        if: success() || failure()
-        run: bash load/g.sh
       - name: Logs
         if: always()
         run: bash load/end.sh

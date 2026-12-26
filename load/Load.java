@@ -138,6 +138,10 @@ public class Load {
         events.join();
         machine.stop();
         report(label, seconds, lists, machine);
+        if (at.isEmpty()) {
+            HITS.stream().filter(h -> h.ms() > 1000).sorted(Comparator.comparingDouble(Hit::at)).limit(20)
+                    .forEach(h -> System.out.printf(Locale.ROOT, "  over 1 s: %s at second %.1f took %.0f ms%n", h.what(), h.at(), h.ms()));
+        }
         if (two != null) {
             window("in the two-service minutes", two[0], two[1]);
             window("outside them", -1, two[0]);

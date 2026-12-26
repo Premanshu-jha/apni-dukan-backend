@@ -28,7 +28,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 class RedisDownFast {
     @Bean
-    $P redisDownFast() {
+    $P refuseWhileDown() {
         return b -> b.disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS);
     }
 }
