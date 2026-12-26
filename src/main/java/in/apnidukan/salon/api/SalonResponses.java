@@ -46,24 +46,25 @@ public final class SalonResponses {
      * @param photoFileId his photo (open it with GET /files/{id}/link), or null
      * @param invitedPhone the phone invited to sign in as him, while that invitation waits (owner only), else null
      * @param bestAt the services customers see as "Best at" (at most 3, each one of serviceIds)
+     * @param woman  the owner told customers she is a woman, with her yes ("Your salon's page"); false says nothing
      */
     public record StaffResponse(UUID id, String name, boolean active, List<UUID> serviceIds, List<ShiftOut> hours,
                                 String loginPhone, UUID photoFileId, long version, Instant createdAt,
-                                Instant updatedAt, String invitedPhone, List<UUID> bestAt) {
+                                Instant updatedAt, String invitedPhone, List<UUID> bestAt, boolean woman) {
 
         public StaffResponse {
             bestAt = List.copyOf(bestAt);
         }
 
         public static StaffResponse from(SalonStaff staff, List<UUID> serviceIds, List<Shift> shifts,
-                                         String loginPhone, String invitedPhone, List<UUID> bestAt) {
+                                         String loginPhone, String invitedPhone, List<UUID> bestAt, boolean woman) {
             List<ShiftOut> hours = shifts.stream()
                     .sorted(Comparator.comparingInt(Shift::weekday).thenComparingInt(Shift::startMin))
                     .map(ShiftOut::from)
                     .toList();
             return new StaffResponse(staff.getId(), staff.getName(), staff.isActive(), serviceIds, hours, loginPhone,
                     staff.getPhotoFileId(), staff.getVersion(), staff.getCreatedAt(), staff.getUpdatedAt(),
-                    invitedPhone, bestAt);
+                    invitedPhone, bestAt, woman);
         }
     }
 

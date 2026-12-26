@@ -49,6 +49,7 @@ import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.PriceHistoryStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonOpenDayRepository;
+import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonServiceItemRepository;
 import in.apnidukan.salon.repo.SalonSettingsRepository;
 import in.apnidukan.salon.repo.SalonStaffRepository;
@@ -126,6 +127,8 @@ public class SalonSetupService {
     private final ShopDirectory shops;
     /** Each change of a service may move the salon's price group. */
     private final SalonPriceGroups priceGroups;
+    /** What is switched off leaves the salon's page too. */
+    private final SalonPageStore page;
     private final Clock clock;
 
     public SalonSetupService(SalonServiceItemRepository services, SalonStaffRepository staff,
@@ -134,7 +137,8 @@ public class SalonSetupService {
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
                              PriceHistoryStore priceHistory, ShopDirectory shops, SalonPriceGroups priceGroups,
-                             Clock clock) {
+                             SalonPageStore page, Clock clock) {
+        this.page = page;
         this.priceGroups = priceGroups;
         this.shops = shops;
         this.priceHistory = priceHistory;
@@ -335,6 +339,7 @@ public class SalonSetupService {
             if (!barbers.isEmpty()) {
                 skills.notBestAt(barbers, item.getId());
             }
+            page.forgetService(salon.shopId(), item.getId());
         }
         priceGroups.changed(salon.shopId());
         return ServiceResponse.from(item, underHalf);
@@ -370,7 +375,7 @@ public class SalonSetupService {
 
     // ---------- barbers ----------
 
-    /** Every barber, oldest first, each with the services he does and his week. Three queries in all. */
+    /** Every barber, oldest first, each with the services he does and his week. Four queries in all. */
     @Transactional(readOnly = true)
     public List<StaffResponse> staff(UUID userId) {
         Membership salon = salon(userId);
@@ -389,6 +394,7 @@ public class SalonSetupService {
                         Collectors.mapping(StaffShift::shift, Collectors.toList())));
         // Barbers' sign-in phones (and the phones invited) are for the owner only, not for other members
         boolean owner = OWNER.equals(salon.role());
+        Set<UUID> women = Set.copyOf(page.of(salon.shopId()).women());
         Map<UUID, Person> logins = !owner ? Map.of() : users.find(barbers.stream()
                 .map(SalonStaff::getUserId).filter(Objects::nonNull).toList());
         Map<UUID, String> invited = !owner ? Map.of() : memberships.waitingBarberInvites(salon.shopId());
@@ -397,7 +403,7 @@ public class SalonSetupService {
                         weekOf.getOrDefault(b.getId(), List.of()),
                         b.getUserId() == null || !logins.containsKey(b.getUserId()) ? null
                                 : logins.get(b.getUserId()).phone(), invited.get(b.getId()),
-                        sorted(bestOf.getOrDefault(b.getId(), List.of()))))
+                        sorted(bestOf.getOrDefault(b.getId(), List.of())), women.contains(b.getId())))
                 .toList();
     }
 
@@ -594,6 +600,7 @@ public class SalonSetupService {
         }
         barber.remove(now());
         saveStaff(barber);
+        page.womanOff(salon.shopId(), barber.getId());
         unlink(salon, barber, userId, Unlink.REMOVED);
     }
 
@@ -663,6 +670,7 @@ public class SalonSetupService {
             barber.apply(name, active, now());
             saveStaff(barber);
             if (!active) {
+                page.womanOff(salon.shopId(), barber.getId());
                 unlink(salon, barber, userId, Unlink.SWITCHED_OFF);   // a barber who left can't sign in to the salon any more
             }
             if (switchedOn) {
@@ -1127,7 +1135,8 @@ public class SalonSetupService {
         // Only the owner changes a barber, so only the owner gets this answer
         String invited = barber.getUserId() != null ? null
                 : memberships.waitingBarberInvites(barber.getShopId()).get(barber.getId());
-        return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt);
+        return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt,
+                page.of(barber.getShopId()).women().contains(barber.getId()));
     }
 
     /** Same order every time, so the app's list doesn't jump around. */

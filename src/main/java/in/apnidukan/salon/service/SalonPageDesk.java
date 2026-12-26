@@ -1,0 +1,204 @@
+package in.apnidukan.salon.service;
+
+import in.apnidukan.common.context.ShopDirectory;
+import in.apnidukan.common.context.ShopMemberships;
+import in.apnidukan.common.context.UserDirectory;
+import in.apnidukan.common.context.UserDirectory.Person;
+import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.Notifications;
+import in.apnidukan.common.notify.Notifications.Notice;
+import in.apnidukan.salon.api.SalonPageViews.Decided;
+import in.apnidukan.salon.api.SalonPageViews.TeamWomen;
+import in.apnidukan.salon.api.SalonPageViews.TeamWords;
+import in.apnidukan.salon.api.SalonPageViews.TickedWoman;
+import in.apnidukan.salon.api.SalonPageViews.WaitingCounts;
+import in.apnidukan.salon.domain.CardCheck;
+import in.apnidukan.salon.domain.CardPart;
+import in.apnidukan.salon.domain.CardRefusal;
+import in.apnidukan.salon.domain.PageCheck;
+import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.PageCheckStore;
+import in.apnidukan.salon.repo.SalonOwnCardStore;
+import in.apnidukan.salon.repo.SalonPageStore;
+import in.apnidukan.salon.repo.SalonPageStore.Decision;
+import in.apnidukan.salon.repo.SalonPageStore.Row;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+
+/**
+ * "Salon checks" for support people and super admins (403 SUPPORT_ONLY): own words the check left to a person, and "women staff"
+ * after a complaint. One credible complaint hides it at once, and our team says which are credible: customers tell us in the chat.
+ * Every decision is kept with who and when (salon_page_decisions); the owner is told what happened, never who told us.
+ */
+@Service
+public class SalonPageDesk {
+
+    static final int LISTED = 50;
+    static final String WOMEN = "WOMEN";
+
+    private final UserDirectory users;
+    private final ShopDirectory shops;
+    private final ShopMemberships memberships;
+    private final AppointmentStore appointments;
+    private final SalonPageStore pages;
+    private final PageCheckStore checks;
+    private final PageVerdicts verdicts;
+    private final SalonOwnCardStore owners;
+    private final Notifications notifications;
+    private final Clock clock;
+
+    SalonPageDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments,
+                  SalonPageStore pages, PageCheckStore checks, PageVerdicts verdicts, SalonOwnCardStore owners,
+                  Notifications notifications, Clock clock) {
+        this.users = users;
+        this.shops = shops;
+        this.memberships = memberships;
+        this.appointments = appointments;
+        this.pages = pages;
+        this.checks = checks;
+        this.verdicts = verdicts;
+        this.owners = owners;
+        this.notifications = notifications;
+        this.clock = clock;
+    }
+
+    public WaitingCounts counts(UUID adminId) {
+        requireSupport(adminId);
+        return new WaitingCounts(checks.openWords(), pages.womenHidden());
+    }
+
+    // ---------- own words ----------
+
+    /** The longest waiting first, at most {@value #LISTED}. */
+    public List<TeamWords> words(UUID adminId) {
+        requireSupport(adminId);
+        return checks.wordsForTeam(LISTED).stream().map(w -> new TeamWords(w.check().id(), w.check().shopId(), w.salonName(), w.shopCode(),
+                w.words(), w.check().whyPerson(), w.check().personSince())).toList();
+    }
+
+    /** 404 CHECK_NOT_FOUND; 409 CHECK_OVER: decided, or he wrote something else. */
+    public List<TeamWords> wordsYes(UUID adminId, UUID id) {
+        requireSupport(adminId);
+        if (!verdicts.teamPassed(open(id), adminId)) {
+            throw over();
+        }
+        return words(adminId);
+    }
+
+    public List<TeamWords> wordsNo(UUID adminId, UUID id, CardRefusal why) {
+        requireSupport(adminId);
+        if (!why.of(CardPart.WORDS)) {
+            throw SalonCalendar.invalid("reason", "isn't one for words");
+        }
+        if (!verdicts.teamRefused(open(id), adminId, why)) {
+            throw over();
+        }
+        return words(adminId);
+    }
+
+    private PageCheck open(UUID id) {
+        PageCheck c = checks.find(id).filter(PageCheck::words).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "CHECK_NOT_FOUND",
+                "No such check."));
+        if (c.state() != CardCheck.State.PERSON) {
+            throw over();
+        }
+        return c;
+    }
+
+    static ApiException over() {
+        return new ApiException(HttpStatus.CONFLICT, "CHECK_OVER", "Someone else decided this, or the owner changed it.");
+    }
+
+    // ---------- women staff ----------
+
+    /** Hidden ones, the longest first, then those we took it off from, at most {@value #LISTED}. */
+    public List<TeamWomen> women(UUID adminId) {
+        requireSupport(adminId);
+        List<Row> rows = pages.womenForTeam(LISTED);
+        Map<UUID, ShopDirectory.ShopCard> cards = rows.isEmpty() ? Map.of() : shops.findAll(rows.stream().map(Row::shopId).toList());
+        return rows.stream().filter(r -> cards.containsKey(r.shopId())).map(r -> view(r, cards.get(r.shopId()))).toList();
+    }
+
+    /** One salon's, whatever its state. 404 SALON_NOT_FOUND. */
+    public TeamWomen women(UUID adminId, UUID shopId) {
+        requireSupport(adminId);
+        return view(pages.of(shopId), salon(shopId));
+    }
+
+    /** One credible complaint: customers don't see it, and can't filter by it, until we decided. 409 WOMEN_STAFF_OVER: it isn't on. */
+    @Transactional
+    public TeamWomen hideWomen(UUID adminId, UUID shopId, String words) {
+        return decide(adminId, shopId, "HIDDEN", words, () -> pages.womenHide(shopId, words, now()), "SALON_WOMEN_STAFF_HIDDEN",
+                "\"Women staff\" is hidden for now", "A customer told us no woman could serve her. Our team looks at it. Write us your side.");
+    }
+
+    /** It is true: shown again. Also ends a stop: the owner may tick again. */
+    @Transactional
+    public TeamWomen womenBack(UUID adminId, UUID shopId) {
+        return decide(adminId, shopId, "BACK", null, () -> pages.womenBack(shopId), "SALON_WOMEN_STAFF_BACK",
+                "\"Women staff\" is fine", "We looked at it. You can show it on your page.");
+    }
+
+    /** It isn't: the ticks go, and he can't tick again until we allow it. */
+    @Transactional
+    public TeamWomen takeWomenOff(UUID adminId, UUID shopId, String note) {
+        return decide(adminId, shopId, "TAKEN_OFF", note, () -> pages.womenStop(shopId), "SALON_WOMEN_STAFF_OFF",
+                "We took \"Women staff\" off your page", "Customers don't see it any more. Write to us if this is a mistake.");
+    }
+
+    private TeamWomen decide(UUID adminId, UUID shopId, String what, String note, BooleanSupplier change, String type, String title,
+                             String body) {
+        requireSupport(adminId);
+        ShopDirectory.ShopCard salon = salon(shopId);
+        appointments.lockSalonCalendar(shopId);
+        if (!change.getAsBoolean()) {
+            throw new ApiException(HttpStatus.CONFLICT, "WOMEN_STAFF_OVER", "Someone else decided this, or the owner changed it.");
+        }
+        pages.decided(shopId, new Decision(WOMEN, null, what, adminId, note, now()));
+        owners.ownerOf(shopId).filter(owner -> memberships.lockOwner(shopId, owner)).ifPresent(owner -> notifications.queue(new Notice(
+                owner, type, shopId, now(), title, body, PageVerdicts.PAGE, Map.of()).in(type, Map.of())));
+        return view(pages.of(shopId), salon);
+    }
+
+    private TeamWomen view(Row r, ShopDirectory.ShopCard salon) {
+        List<TickedWoman> women = pages.ticked(r.shopId()).stream().map(t -> new TickedWoman(t.staffId(), t.name(), t.saidYesAt())).toList();
+        List<Decision> decisions = pages.decisions(r.shopId(), LISTED).stream().filter(d -> WOMEN.equals(d.about())).toList();
+        return new TeamWomen(r.shopId(), salon.name(), salon.category(), SalonPages.state(r), women, r.womenComplaint(), r.womenHiddenAt(),
+                r.womenReply(), r.womenRepliedAt(), decided(decisions));
+    }
+
+    /** With the names of who decided. */
+    List<Decided> decided(List<Decision> decisions) {
+        Map<UUID, Person> team = decisions.isEmpty() ? Map.of() : users.find(decisions.stream().map(Decision::by).filter(Objects::nonNull)
+                .distinct().toList());
+        return decisions.stream().map(d -> new Decided(d.about(), d.item(), d.decision(), team.containsKey(d.by())
+                ? team.get(d.by()).name() : null, d.note(), d.at())).toList();
+    }
+
+    // ---------- shared ----------
+
+    private ShopDirectory.ShopCard salon(UUID shopId) {
+        return shops.find(shopId).filter(s -> "SALON".equals(s.type())).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
+                "SALON_NOT_FOUND", "No such salon."));
+    }
+
+    void requireSupport(UUID adminId) {
+        if (!users.teamRole(adminId).handlesTickets()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "SUPPORT_ONLY", "Only support can do this.");
+        }
+    }
+
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
+    }
+}

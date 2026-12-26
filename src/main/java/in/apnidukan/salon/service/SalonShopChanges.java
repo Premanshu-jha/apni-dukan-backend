@@ -64,6 +64,8 @@ class SalonShopChanges implements ShopChangeListener {
     private final OwnPictures pictures;
     private final SalonPriceGroups priceGroups;
     private final in.apnidukan.salon.repo.PriceGroupStore priceGroupStore;
+    private final in.apnidukan.salon.repo.SalonPageStore pages;
+    private final in.apnidukan.salon.repo.PageCheckStore pageChecks;
     private final Clock clock;
     /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
     private final in.apnidukan.common.context.WhatsAppNumbers numbers;
@@ -76,11 +78,14 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.LoyaltyStore loyalty,
                      in.apnidukan.salon.repo.SalonRegistrationStore registrations,
                      in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, SalonPriceGroups priceGroups,
-                     in.apnidukan.salon.repo.PriceGroupStore priceGroupStore, Clock clock,
+                     in.apnidukan.salon.repo.PriceGroupStore priceGroupStore,
+                     in.apnidukan.salon.repo.SalonPageStore pages, in.apnidukan.salon.repo.PageCheckStore pageChecks, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
         this.priceGroups = priceGroups;
         this.priceGroupStore = priceGroupStore;
+        this.pages = pages;
+        this.pageChecks = pageChecks;
         this.registrations = registrations;
         this.cards = cards;
         this.pictures = pictures;
@@ -275,6 +280,8 @@ class SalonShopChanges implements ShopChangeListener {
         whatsApp.retire(shopId, phones, now);
         numbers.forgetIfHeldNowhere(phones);   // MSG91's words and user ids of those no other salon holds
         priceGroupStore.forgetWords(shopId);   // what the owner wrote to us about his price group
+        pages.retire(shopId);   // the salon's page, and which of the staff is a woman
+        pageChecks.retire(shopId);
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         registrations.retire(shopId).ifPresent(r -> {
