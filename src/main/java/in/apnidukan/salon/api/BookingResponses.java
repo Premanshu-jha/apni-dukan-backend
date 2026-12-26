@@ -462,8 +462,9 @@ public final class BookingResponses {
      *                     null when no end is set (the salon on Pro) or no reward is held (Kavya)
      * @param salonPhotoUrl   the salon's photo, a link valid for at least 15 more minutes; null if none
      * @param barber          who it is with now
-     * @param requestedBarber the barber the customer asked for; null for any barber
-     * @param barberChanged   they asked for someone, and the salon gave the booking to another barber: they can keep
+     * @param requestedBarber the barber the customer asked for; null for any barber. The same id as barber's with the name they chose, when
+     *                        that profile is somebody else's now
+     * @param barberChanged   they asked for someone, and the salon gave the booking (or that profile) to another barber: they can keep
      *                        it, move it or cancel it (a cancel is then never late: lateCancelFrom is the start). False again once
      *                        they keep it
      * @param cancelReasonCode null: cancelReason is what somebody typed, or none
@@ -660,7 +661,7 @@ public final class BookingResponses {
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
                     viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false,
-                    a.requestedStaffId(), null, null, a.lateBookingId(), a.womanChosen());
+                    a.askedName() == null ? a.requestedStaffId() : null, null, null, a.lateBookingId(), a.womanChosen());
         }
     }
 

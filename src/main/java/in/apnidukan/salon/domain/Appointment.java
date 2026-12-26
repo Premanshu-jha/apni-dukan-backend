@@ -20,13 +20,16 @@ import java.util.UUID;
  * @param lateBookingId walk-ins only: the missed booking its customer came late to; null for any other
  * @param womanChosen   bookings only: who they asked for was told to customers as a woman then
  * @param womanYesId    the one the salon gave such a booking to, saying the customer agreed
+ * @param askedName     of whom they chose, once her profile (requestedStaffId) is somebody else's; null: she is still there
+ * @param otherPersonId the one it is with (staffId) became somebody else after it came to them; else null, or an earlier staffId
  */
 public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
                           UUID closureId, UUID customerId, String bookingNo, String guestName,
                           String startCode, Instant startsAt, Instant endsAt, AppointmentStatus status,
                           Instant startedAt, Boolean startedWithCode, String cancelReason, UUID createdBy,
                           UUID clientRequestId, Instant createdAt, Instant updatedAt, UUID requestedStaffId,
-                          UUID barberKeptId, UUID lateBookingId, boolean womanChosen, UUID womanYesId) {
+                          UUID barberKeptId, UUID lateBookingId, boolean womanChosen, UUID womanYesId,
+                          String askedName, UUID otherPersonId) {
 
     /** Not from a missed booking. */
     public Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
@@ -37,7 +40,7 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
                        UUID barberKeptId) {
         this(id, shopId, staffId, kind, blockType, closureId, customerId, bookingNo, guestName, startCode, startsAt,
                 endsAt, status, startedAt, startedWithCode, cancelReason, createdBy, clientRequestId, createdAt,
-                updatedAt, requestedStaffId, barberKeptId, null, false, null);
+                updatedAt, requestedStaffId, barberKeptId, null, false, null, null, null);
     }
 
     /** Nobody in particular asked for: a walk-in, a block, or a booking with any barber. */
@@ -52,11 +55,11 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
     }
 
     /**
-     * The customer asked for a barber, the booking is with someone else now (the salon gave it away), and they haven't
-     * said they keep it with him.
+     * The customer asked for a barber, the booking is with someone else now (the salon gave it away, or gave that profile to somebody
+     * else), and they haven't said they keep it with him.
      */
     public boolean barberChanged() {
-        return requestedStaffId != null && !requestedStaffId.equals(staffId) && !staffId.equals(barberKeptId);
+        return requestedStaffId != null && !withWhomTheyAsked() && !staffId.equals(barberKeptId);
     }
 
     /**
@@ -65,6 +68,26 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
      */
     public boolean givenOnSalonsWord() {
         return womanChosen && staffId.equals(womanYesId) && barberChanged();
+    }
+
+    /** With the very person they asked for by name. */
+    public boolean withWhomTheyAsked() {
+        return isWhomTheyAsked(staffId);
+    }
+
+    /** Whether this is the one they asked for by name, and still the same person. */
+    public boolean isWhomTheyAsked(UUID who) {
+        return who.equals(requestedStaffId) && askedName == null;
+    }
+
+    /** They chose a woman, and the profile it is with was given to somebody else; they haven't kept it, nor chosen anybody since. */
+    public boolean becameSomebodyElse() {
+        return womanChosen && staffId.equals(otherPersonId) && barberChanged();
+    }
+
+    /** A miss never counts against them: whom they chose isn't there, and all they have is the salon's word, or nothing at all. */
+    public boolean missNeverCounts() {
+        return givenOnSalonsWord() || becameSomebodyElse();
     }
 
     public Interval time() {
@@ -80,14 +103,15 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
         return new Appointment(id, shopId, staffId, kind, blockType, closureId, customerId, number, guestName,
                 startCode, startsAt, endsAt, status, startedAt, startedWithCode, cancelReason, createdBy,
                 clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId, lateBookingId,
-                womanChosen, womanYesId);
+                womanChosen, womanYesId, askedName, otherPersonId);
     }
 
     /** The same booking, of a customer who chose a woman (or not). */
     public Appointment withWomanChosen(boolean chosen) {
         return new Appointment(id, shopId, staffId, kind, blockType, closureId, customerId, bookingNo, guestName,
                 startCode, startsAt, endsAt, status, startedAt, startedWithCode, cancelReason, createdBy,
-                clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId, lateBookingId, chosen, womanYesId);
+                clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId, lateBookingId, chosen, womanYesId, askedName,
+                otherPersonId);
     }
 
     /** This walk-in, for the customer who came late to that booking. */
@@ -95,6 +119,6 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
         return new Appointment(id, shopId, staffId, kind, blockType, closureId, customerId, bookingNo, guestName,
                 startCode, startsAt, endsAt, status, startedAt, startedWithCode, cancelReason, createdBy,
                 clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId, bookingId,
-                womanChosen, womanYesId);
+                womanChosen, womanYesId, askedName, otherPersonId);
     }
 }

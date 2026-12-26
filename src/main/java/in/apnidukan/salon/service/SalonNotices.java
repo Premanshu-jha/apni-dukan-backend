@@ -294,23 +294,14 @@ public class SalonNotices {
             notifications.queue(new Notice(moved.customerId(), "BOOKING_YOUR_BARBER_CHANGED", moved.id(), now,
                     "Someone else will serve you",
                     salon.name() + " says you agreed that " + to.english() + " will serve you on " + DAY_TIME.format(moved.startsAt())
-                            + ". Not right? Cancel free, or tell us in a chat.",
+                            + ". If you didn't agree, cancel free, or tell us in a chat.",
                     url(moved), Map.of())
                     .in("BOOKING_WOMAN_CHANGED", Map.of("salon", salon.name(), "to", to.value(), "when",
                             new DayTime(moved.startsAt()))));
-        } else if (moved.isBooking() && moved.requestedStaffId() != null
-                && !moved.staffId().equals(moved.requestedStaffId())) {
+        } else if (moved.isBooking() && moved.requestedStaffId() != null && !moved.withWhomTheyAsked()) {
             // It is with someone they didn't choose, each time it is given on (Raju, then Suresh, then Imran): said
             // plainly, with what they can do about it. Given back to the one they asked for: the usual message
-            Who asked = barber(moved.requestedStaffId());
-            notifications.queue(new Notice(moved.customerId(), "BOOKING_YOUR_BARBER_CHANGED", moved.id(), now,
-                    "Someone else will serve you",
-                    "You asked for " + asked.english() + " at " + salon.name() + ". Your booking on "
-                            + DAY_TIME.format(moved.startsAt()) + " is now with " + to.english()
-                            + ". You can keep it, move it or cancel it.",
-                    url(moved), Map.of())
-                    .in("BOOKING_YOUR_BARBER_CHANGED", Map.of("from", asked.value(), "salon", salon.name(), "when",
-                            new DayTime(moved.startsAt()), "to", to.value())));
+            notifications.queue(notWhoTheyAsked(moved, salon, to, now));
         } else if (moved.isBooking()) {
             notifications.queue(new Notice(moved.customerId(), "BOOKING_BARBER_CHANGED", moved.id(), now,
                     "Someone else will serve you",
@@ -327,6 +318,23 @@ public class SalonNotices {
                 moved.isBooking() ? moved.customerId() : null, by, now,
                 Text.of("SALON_BOOKING_REASSIGNED", Map.of("to", to.value(), "time", TIME.format(moved.startsAt()),
                         "who", who.value(), "when", new DayTime(moved.startsAt()), "from", from.value())));
+    }
+
+    private Notice notWhoTheyAsked(Appointment a, ShopCard salon, Who to, Instant now) {
+        Who asked = a.askedName() != null ? Who.named(a.askedName()) : barber(a.requestedStaffId());
+        return new Notice(a.customerId(), "BOOKING_YOUR_BARBER_CHANGED", a.id(), now,
+                "Someone else will serve you",
+                "You asked for " + asked.english() + " at " + salon.name() + ". Your booking on "
+                        + DAY_TIME.format(a.startsAt()) + " is now with " + to.english()
+                        + ". You can keep it, move it or cancel it.",
+                url(a), Map.of())
+                .in("BOOKING_YOUR_BARBER_CHANGED", Map.of("from", asked.value(), "salon", salon.name(), "when",
+                        new DayTime(a.startsAt()), "to", to.value()));
+    }
+
+    /** The profile these bookings are with is somebody else's now: their customers, who chose a woman, are told as when the salon gives one away. */
+    public void anotherPerson(List<Appointment> bookings, String name, ShopCard salon, Instant now) {
+        notifications.queueAll(bookings.stream().map(a -> notWhoTheyAsked(a, salon, Who.named(name), now)).toList());
     }
 
     /** The salon cancelled an online booking: the barber it was with is told (the customer already was). */
@@ -426,7 +434,7 @@ public class SalonNotices {
         }).toList());
     }
 
-    /** Missed by a customer who chose a woman, after the salon gave it to somebody else (Appointment.givenOnSalonsWord): as above. */
+    /** Missed by a customer who chose a woman, after the salon gave it to somebody else (Appointment.missNeverCounts): as above. */
     public void missedAfterGiven(List<Appointment> bookings, java.util.function.Function<UUID, ShopCard> salonOf, Instant now) {
         notifications.cancelPendingAll(bookings.stream().map(Appointment::id).toList());
         notifications.queueAll(bookings.stream().map(a -> {

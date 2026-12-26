@@ -963,8 +963,8 @@ public class SalonDayService {
         if (a.isBooking()) {
             // Given to somebody else than the woman they chose, on the salon's word alone; or nobody answered that they can't find the
             // salon: it doesn't count. Else dated at the booking's start, not when staff pressed the button (it may be pressed late)
-            letOff = !a.givenOnSalonsWord() && !cantFind.letOff(List.of(a), now).isEmpty();
-            if (a.givenOnSalonsWord()) {
+            letOff = !a.missNeverCounts() && !cantFind.letOff(List.of(a), now).isEmpty();
+            if (a.missNeverCounts()) {
                 notices.missedAfterGiven(List.of(a), this::salonCard, now);
             } else if (letOff) {
                 notices.missedNotCounted(List.of(a), this::salonCard, now);
@@ -973,7 +973,7 @@ public class SalonDayService {
                 notices.noShow(a, salonCard(c.shopId()), now);
             }
         }
-        appointments.event(a.id(), now, c.userId(), "NO_SHOW", a.givenOnSalonsWord() ? NOT_COUNTED_GIVEN
+        appointments.event(a.id(), now, c.userId(), "NO_SHOW", a.missNeverCounts() ? NOT_COUNTED_GIVEN
                 : letOff ? NOT_COUNTED : null);
         return salonView(c, appointments.find(a.id()).orElseThrow());
     }
@@ -1087,9 +1087,9 @@ public class SalonDayService {
         // A booking from more than a day ago (left from before the automatic no-show existed, or the job was
         // stopped for a day) is closed quietly: no strike or message that late
         List<Appointment> told = missed.stream().filter(a -> a.isBooking() && a.startsAt().isAfter(recent)).toList();
-        List<Appointment> given = told.stream().filter(Appointment::givenOnSalonsWord).toList();
-        Set<UUID> letOff = cantFind.letOff(told.stream().filter(a -> !a.givenOnSalonsWord()).toList(), now);
-        List<Appointment> struck = told.stream().filter(a -> !letOff.contains(a.id()) && !a.givenOnSalonsWord()).toList();
+        List<Appointment> given = told.stream().filter(Appointment::missNeverCounts).toList();
+        Set<UUID> letOff = cantFind.letOff(told.stream().filter(a -> !a.missNeverCounts()).toList(), now);
+        List<Appointment> struck = told.stream().filter(a -> !letOff.contains(a.id()) && !a.missNeverCounts()).toList();
         strikes.addAll(struck, StrikeKind.NO_SHOW);
         Map<UUID, ShopCard> salons = new HashMap<>();   // once per salon in the batch
         notices.noShows(struck, shopId -> salons.computeIfAbsent(shopId, this::salonCard), now);
@@ -1132,10 +1132,9 @@ public class SalonDayService {
             throw SalonCalendar.invalid("staffId", "this person doesn't do all of its services");
         }
         // Looked at under the booking's lock, as it is now: one taken back or hidden a moment ago is no woman any more
-        boolean askFirst = a.womanChosen() && !setup.woman(target) && !target.id().equals(a.requestedStaffId());
+        boolean askFirst = a.womanChosen() && !setup.woman(target) && !a.isWhomTheyAsked(target.id());
         if (askFirst && !Boolean.TRUE.equals(in.customerSaidYes())) {
-            throw new ApiException(HttpStatus.CONFLICT, "ASK_CUSTOMER_FIRST", "This customer chose a woman. Ask them before you give the "
-                    + "booking to " + target.name() + ". If your app doesn't ask you about it, update it first.");
+            throw askFirst(target);
         }
         Instant now = now();
         Instant start = a.startsAt();
@@ -1157,6 +1156,9 @@ public class SalonDayService {
         if (!calendar.stillFits(c.shopId(), setup.version(), target.id(), serviceIds, new Interval(start, end))) {
             throw setupChanged();
         }
+        if (a.womanChosen() && !askFirst && !a.isWhomTheyAsked(target.id()) && !setups.of(c.shopId()).woman(target)) {
+            throw askFirst(target);   // her profile was given to somebody else a moment ago
+        }
         if (walkInInChair) {
             moveWalkInOrBusy(a, target, start, end, now);
         } else {
@@ -1170,6 +1172,11 @@ public class SalonDayService {
         Appointment moved = appointments.find(a.id()).orElseThrow();
         notices.reassigned(a, moved, salonCard(c.shopId()), c.userId(), now);
         return salonView(c, moved);
+    }
+
+    private static ApiException askFirst(SalonSetups.Barber target) {
+        return new ApiException(HttpStatus.CONFLICT, "ASK_CUSTOMER_FIRST", "This customer chose a woman. Ask them before you give the "
+                + "booking to " + target.name() + ". If your app doesn't ask you about it, update it first.");
     }
 
     /**

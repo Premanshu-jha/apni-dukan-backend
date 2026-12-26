@@ -104,7 +104,9 @@ public class EarlierSlotAlertStore {
                         + "FROM earlier_slot_alerts e JOIN appointments a ON a.id = e.appointment_id "
                         + "WHERE e.shop_id = ? AND e.starts_at > ? AND e.starts_at >= ? AND e.starts_at < ? "
                         + "AND e.appointment_id <> ? AND a.status = 'CONFIRMED' AND a.kind = 'BOOKING' "
-                        + "AND a.starts_at = e.starts_at ORDER BY e.starts_at, e.appointment_id LIMIT ?",
+                        + "AND a.starts_at = e.starts_at "
+                        // Whom they chose isn't there any more: nobody to offer an earlier time with, until they say whom they want
+                        + "AND (a.asked_name IS NULL OR a.barber_kept_id = a.staff_id) ORDER BY e.starts_at, e.appointment_id LIMIT ?",
                 (rs, i) -> new Candidate(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
                         rs.getObject(3, UUID.class), instant(rs, 4), instant(rs, 5), instant(rs, 6),
                         rs.getObject(7, UUID.class)),

@@ -37,18 +37,19 @@ public class CantFindStore {
 
     /**
      * A message on the salon's screens, with who the booking is with now.
-     * @param onSalonsWord Appointment.givenOnSalonsWord: a miss doesn't count, whatever was answered
+     * @param neverCounts Appointment.missNeverCounts, whatever was answered
      */
-    public record Open(CantFindMessage message, UUID staffId, AppointmentStatus status, boolean onSalonsWord) {
+    public record Open(CantFindMessage message, UUID staffId, AppointmentStatus status, boolean neverCounts) {
     }
 
     /** For bookings that still have that time, waiting or missed, and start after then; the first sent first. */
     public List<Open> open(UUID shopId, Instant after) {
-        return jdbc.query("SELECT a.staff_id, a.status, COALESCE(a.woman_chosen AND a.woman_yes_id = a.staff_id AND a.requested_staff_id <> "
-                        + "a.staff_id AND a.barber_kept_id IS DISTINCT FROM a.staff_id, false) AS on_word, " + COLUMNS + FROM + "JOIN appointments a ON a.id = m.appointment_id AND a.starts_at = "
+        return jdbc.query("SELECT a.staff_id, a.status, COALESCE(a.woman_chosen AND a.staff_id IN (a.woman_yes_id, a.other_person_id) "
+                        + "AND (a.requested_staff_id <> a.staff_id OR a.asked_name IS NOT NULL) "
+                        + "AND a.barber_kept_id IS DISTINCT FROM a.staff_id, false) AS never_counts, " + COLUMNS + FROM + "JOIN appointments a ON a.id = m.appointment_id AND a.starts_at = "
                         + "m.starts_at AND a.status IN ('CONFIRMED', 'NO_SHOW') WHERE m.shop_id = ? AND m.starts_at > ? ORDER BY m.sent_at, "
                         + "m.appointment_id", (rs, i) -> new Open(message(rs), rs.getObject("staff_id", UUID.class),
-                        AppointmentStatus.valueOf(rs.getString("status")), rs.getBoolean("on_word")), shopId, AppointmentStore.at(after));
+                        AppointmentStatus.valueOf(rs.getString("status")), rs.getBoolean("never_counts")), shopId, AppointmentStore.at(after));
     }
 
     public void send(Appointment a, Instant now) {

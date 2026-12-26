@@ -200,7 +200,7 @@ class CantFind {
             if (m.answer() != answer || !c.userId().equals(m.answeredBy())) {
                 throw alreadyAnswered(m);
             }
-            return card(c, new Open(m, a.staffId(), a.status(), a.givenOnSalonsWord()), now);   // a double tap
+            return card(c, new Open(m, a.staffId(), a.status(), a.missNeverCounts()), now);   // a double tap
         }
         requireOpen(a, now);
         if (m == null) {
@@ -209,7 +209,7 @@ class CantFind {
         store.answer(m, answer, c.userId(), now);
         appointments.touch(a.id());
         notices.cantFindAnswered(a, shops.find(a.shopId()).orElseThrow(), answer, now);
-        return card(c, new Open(of(a, now).orElseThrow(), a.staffId(), a.status(), a.givenOnSalonsWord()), now);
+        return card(c, new Open(of(a, now).orElseThrow(), a.staffId(), a.status(), a.missNeverCounts()), now);
     }
 
     private ApiException alreadyAnswered(CantFindMessage m) {
@@ -257,7 +257,7 @@ class CantFind {
                     c.ownerOrHelper() && customer != null ? customer.phone() : null,
                     services.getOrDefault(m.appointmentId(), List.of()).stream().map(BookedService::name).toList(), m.startsAt(), m.keptUntil(),
                     m.lastSentAt(), state, by == null ? null : by.name(), c.userId().equals(m.answeredBy()), c.ownerOrHelper(),
-                    !m.wontCount() && !o.onSalonsWord());
+                    !m.wontCount() && !o.neverCounts());
         }).toList();
     }
 

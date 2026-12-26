@@ -405,6 +405,7 @@ public class SalonSetupService {
         // Barbers' sign-in phones (and the phones invited) are for the owner only, not for other members
         boolean owner = OWNER.equals(salon.role());
         Set<UUID> women = Set.copyOf(page.of(salon.shopId()).women());
+        Set<UUID> chosen = owner ? appointments.chosenAsWoman(salon.shopId(), now()) : Set.of();   // only he changes a name
         Map<UUID, Person> logins = !owner ? Map.of() : users.find(barbers.stream()
                 .map(SalonStaff::getUserId).filter(Objects::nonNull).toList());
         Map<UUID, String> invited = !owner ? Map.of() : memberships.waitingBarberInvites(salon.shopId());
@@ -413,7 +414,8 @@ public class SalonSetupService {
                         weekOf.getOrDefault(b.getId(), List.of()),
                         b.getUserId() == null || !logins.containsKey(b.getUserId()) ? null
                                 : logins.get(b.getUserId()).phone(), invited.get(b.getId()),
-                        sorted(bestOf.getOrDefault(b.getId(), List.of())), women.contains(b.getId())))
+                        sorted(bestOf.getOrDefault(b.getId(), List.of())), women.contains(b.getId()),
+                        owner && (women.contains(b.getId()) || chosen.contains(b.getId()))))
                 .toList();
     }
 
@@ -660,6 +662,10 @@ public class SalonSetupService {
     public StaffResponse updateStaff(UUID userId, UUID staffId, UpdateStaff in) {
         Membership salon = owner(userId);
         appointments.lockSalonCalendar(salon.shopId());   // before the barber's row lock (see joinClosedDays)
+        if (in.name() != null) {
+            // Before the person's row, as whoever moves or gives away a booking: so a new name and that never wait for each other
+            appointments.lockChosenAsWoman(salon.shopId(), staffId, now());
+        }
         // Locked: a booking for him takes a shared lock on the same row, so switching him off and a new booking
         // run one after the other (see AppointmentStore.lockActiveBarber)
         SalonStaff barber = lockBarber(staffId, salon);
@@ -678,11 +684,17 @@ public class SalonSetupService {
             }
             boolean switchedOn = active && !barber.isActive();
             // Another name may be another person: "Woman" was this one's own yes. Only small and capital letters: the same person
-            boolean womanEnds = !name.equalsIgnoreCase(barber.getName()) && page.ticked(salon.shopId(), barber.getId());
+            String before = barber.getName();
+            boolean renamed = !name.equalsIgnoreCase(before);
+            boolean another = renamed && !Boolean.TRUE.equals(in.samePerson());
+            boolean womanEnds = another && page.ticked(salon.shopId(), barber.getId());
             barber.apply(name, active, now());
             saveStaff(barber);
             if (womanEnds) {
                 page.notAWoman(salon.shopId(), barber.getId());
+            }
+            if (renamed) {
+                whoChoseAWoman(salon, barber, before, another, userId);
             }
             if (!active) {
                 page.womanOff(salon.shopId(), barber.getId());
@@ -697,6 +709,29 @@ public class SalonSetupService {
             }
         }
         return staffResponse(barber);
+    }
+
+    /**
+     * Coming bookings of customers who chose a woman, with a profile that has another name now. Somebody else: as when the salon gives the
+     * booking away, whatever became of her tick before, so that taking it off first hides nothing. Read again under the person's lock:
+     * a booking made a moment ago is among them. Either way the bookings' history says what the owner said.
+     */
+    private void whoChoseAWoman(Membership salon, SalonStaff person, String before, boolean another, UUID userId) {
+        Instant now = now();
+        List<Appointment> theirs = appointments.lockChosenAsWoman(salon.shopId(), person.getId(), now);
+        if (theirs.isEmpty()) {
+            return;
+        }
+        List<UUID> ids = theirs.stream().map(Appointment::id).toList();
+        appointments.eventAll(ids, now, userId, another ? "ANOTHER_PERSON" : "SAME_PERSON", before + " -> " + person.getName());
+        if (another) {
+            appointments.anotherPerson(ids, person.getId(), before, now);
+            List<Appointment> told = appointments.findAll(ids).stream().filter(a -> a.staffId().equals(person.getId()) && a.startsAt().isAfter(now))
+                    .toList();
+            if (!told.isEmpty()) {
+                notices.anotherPerson(told, person.getName(), shops.find(salon.shopId()).orElseThrow(), now);
+            }
+        }
     }
 
     /**
@@ -1153,8 +1188,9 @@ public class SalonSetupService {
         // Only the owner changes a barber, so only the owner gets this answer
         String invited = barber.getUserId() != null ? null
                 : memberships.waitingBarberInvites(barber.getShopId()).get(barber.getId());
-        return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt,
-                page.of(barber.getShopId()).women().contains(barber.getId()));
+        boolean woman = page.of(barber.getShopId()).women().contains(barber.getId());
+        return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt, woman,
+                woman || appointments.chosenAsWoman(barber.getShopId(), now()).contains(barber.getId()));
     }
 
     /** Same order every time, so the app's list doesn't jump around. */

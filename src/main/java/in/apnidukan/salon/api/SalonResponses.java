@@ -53,10 +53,13 @@ public final class SalonResponses {
      * @param bestAt the services customers see as "Best at" (at most 3, each one of serviceIds)
      * @param woman  the owner told customers she is a woman, with her yes ("Your salon's page"); false says nothing
      * @param womanTickEnded this save gave the profile another name, so that tick is gone: the owner asks again
+     * @param askSamePerson before another name is saved, ask whether it is still the same person (UpdateStaff.samePerson): customers see her as a
+     *               woman, or somebody who chose a woman has a coming booking with this one
      */
     public record StaffResponse(UUID id, String name, boolean active, List<UUID> serviceIds, List<ShiftOut> hours,
                                 String loginPhone, UUID photoFileId, long version, Instant createdAt,
-                                Instant updatedAt, String invitedPhone, List<UUID> bestAt, boolean woman, boolean womanTickEnded) {
+                                Instant updatedAt, String invitedPhone, List<UUID> bestAt, boolean woman, boolean womanTickEnded,
+                                boolean askSamePerson) {
 
         public StaffResponse {
             bestAt = List.copyOf(bestAt);
@@ -64,18 +67,19 @@ public final class SalonResponses {
 
         public StaffResponse womanTickEnds() {
             return new StaffResponse(id, name, active, serviceIds, hours, loginPhone, photoFileId, version, createdAt, updatedAt, invitedPhone, bestAt,
-                    woman, true);
+                    woman, true, askSamePerson);
         }
 
         public static StaffResponse from(SalonStaff staff, List<UUID> serviceIds, List<Shift> shifts,
-                                         String loginPhone, String invitedPhone, List<UUID> bestAt, boolean woman) {
+                                         String loginPhone, String invitedPhone, List<UUID> bestAt, boolean woman,
+                                         boolean askSamePerson) {
             List<ShiftOut> hours = shifts.stream()
                     .sorted(Comparator.comparingInt(Shift::weekday).thenComparingInt(Shift::startMin))
                     .map(ShiftOut::from)
                     .toList();
             return new StaffResponse(staff.getId(), staff.getName(), staff.isActive(), serviceIds, hours, loginPhone,
                     staff.getPhotoFileId(), staff.getVersion(), staff.getCreatedAt(), staff.getUpdatedAt(),
-                    invitedPhone, bestAt, woman, false);
+                    invitedPhone, bestAt, woman, false, askSamePerson);
         }
     }
 
