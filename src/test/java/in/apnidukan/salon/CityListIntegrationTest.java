@@ -638,6 +638,19 @@ class CityListIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM salon_list", Integer.class)).isEqualTo(2);
     }
 
+    /** Siddharth's N3. */
+    @Test
+    void wordsNoSalonUsesAnyMoreGoAtNight() {
+        UUID id = salon("Zarafshan Zenith", lat(100));
+        salon("Zenith Two", lat(200));
+        jdbc.update("UPDATE shops SET name = 'Kiran' WHERE id = ?", id);
+        assertThat(check.forgetWords()).isPositive();
+        assertThat(jdbc.queryForList("SELECT DISTINCT word FROM salon_list_words", String.class)).contains("kiran", "zenith", "two")
+                .doesNotContain("zarafshan");
+        assertThat(check.forgetWords()).isZero();
+        assertThat(all("&q=zenit")).as("near spellings still work").hasSize(1);
+    }
+
     @Test
     void twoKindsOfChangeToTheSameSalonsAtOnceLeaveNoWrongRowAndNoDeadlock() throws Exception {
         List<UUID> all = new ArrayList<>();

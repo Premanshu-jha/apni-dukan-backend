@@ -4,6 +4,7 @@ import in.apnidukan.common.context.NumberCodes;
 import in.apnidukan.common.context.PublicNumberConsent;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.salon.api.PublicNumberViews.Bookings;
 import in.apnidukan.salon.api.PublicNumberViews.PublicNumber;
 import in.apnidukan.salon.api.PublicNumberViews.WaitingNumber;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -37,11 +39,12 @@ public class SalonPublicNumbers {
     private final SalonAccess access;
     private final ShopMemberships memberships;
     private final NumberCodes codes;
+    private final RateLimiter limits;
     private final TransactionTemplate transactions;
     private final Clock clock;
 
     public SalonPublicNumbers(PublicNumberStore store, PublicNumberConsent consent, PublicNumberRule rule, SalonAccess access,
-                              ShopMemberships memberships, NumberCodes codes, TransactionTemplate transactions,
+                              ShopMemberships memberships, NumberCodes codes, RateLimiter limits, TransactionTemplate transactions,
                               Clock clock) {
         this.store = store;
         this.consent = consent;
@@ -49,6 +52,7 @@ public class SalonPublicNumbers {
         this.access = access;
         this.memberships = memberships;
         this.codes = codes;
+        this.limits = limits;
         this.transactions = transactions;
         this.clock = clock;
     }
@@ -61,7 +65,7 @@ public class SalonPublicNumbers {
 
     /**
      * The number he signs in with is there at once. Another mobile number gets a code (sent again when he asks again); a landline waits
-     * for our team's call. 400 INVALID_PHONE; 429 TOO_MANY_CODES with Retry-After: what customers see stays as it is.
+     * for our team's call. 400 INVALID_PHONE; 429 TOO_MANY_CODES, or TOO_MANY_REQUESTS for a landline changed too often, with Retry-After: what customers see stays as it is.
      */
     public PublicNumber choose(UUID userId, boolean same, String typed, boolean landline, String ip) {
         UUID shopId = access.owner(userId).shopId();
@@ -83,9 +87,22 @@ public class SalonPublicNumbers {
         }
         if (!landline) {
             codes.send(userId, number, ip);   // first: refused, nothing waits for a code that never came
+        } else if (had == null || !number.equals(had.next())) {
+            requireLandlinesLeft(userId);
         }
         save(shopId, userId, now -> store.next(shopId, userId, number, landline, now));
         return view(shopId, userId);
+    }
+
+    /** Each one is a call of our team to whoever has it. */
+    static final int LANDLINES_A_DAY = 3;
+
+    private void requireLandlinesLeft(UUID userId) {
+        String key = "landlines:" + userId;
+        if (!limits.tryHit(key, LANDLINES_A_DAY, Duration.ofDays(1))) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "You changed your landline a few times today. Try again "
+                    + "tomorrow, or use the number you sign in with for now.").retryAfter(limits.secondsLeft(key));
+        }
     }
 
     /** With the code sent to the waiting number. 409 NOTHING_TO_CONFIRM; the codes' own errors. */

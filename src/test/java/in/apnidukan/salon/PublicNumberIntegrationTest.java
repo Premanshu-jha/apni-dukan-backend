@@ -110,6 +110,35 @@ class PublicNumberIntegrationTest extends SalonPageTestBase {
         ok(put("/salon/public-number", map("sameAsSignIn", true), owner));   // always possible
     }
 
+    /** Nikhil's S5: a stranger gets five of our SMS a day, not five from each account somebody makes. */
+    @Test
+    void fiveCodesADayToOneNumberWhoeverAsks() {
+        for (int i = 0; i < 6; i++) {
+            UUID who = person();
+            TestData.salon(jdbc, UUID.randomUUID(), who);
+            Reply r = put("/salon/public-number", map("number", OTHER), who);
+            assertThat(r.status()).as("account " + i).isEqualTo(i < 5 ? 200 : 429);
+            if (i == 5) {
+                assertThat(r.code()).isEqualTo("TOO_MANY_CODES");
+            }
+        }
+    }
+
+    /** Nikhil's N4: our team isn't made to ring strangers. */
+    @Test
+    void threeLandlinesADayAndOneThatCouldBeAMobileIsMarked() {
+        ok(put("/salon/public-number", map("number", "098480 77777", "landline", true), owner));
+        ok(put("/salon/public-number", map("number", "098480 77777", "landline", true), owner));   // the same: no new one
+        Object one = ((List<?>) ok(get("/admin/salon-checks/numbers", support))).get(0);
+        assertThat(field(one, "couldBeMobile")).isEqualTo(true);
+        ok(put("/salon/public-number", map("number", "040 2345 6788", "landline", true), owner));
+        assertThat(field(((List<?>) ok(get("/admin/salon-checks/numbers", support))).get(0), "couldBeMobile")).isEqualTo(false);
+        ok(put("/salon/public-number", map("number", "040 2345 6787", "landline", true), owner));
+        Reply fourth = put("/salon/public-number", map("number", "040 2345 6786", "landline", true), owner);
+        assertThat(fourth.status()).isEqualTo(429);
+        assertThat(field(field(mine(), "waiting"), "number")).isEqualTo("04023456787");
+    }
+
     @Test
     void aLandlineIsCalledOnceByOurTeam() {
         agree(owner, "2026-12-28");

@@ -57,9 +57,10 @@ public final class PublicNumberViews {
      * A landline to call once.
      * @param bookings STOPPED: it takes no online bookings until we called; STOP_ON_A_DAY: so from {@code stopsOn}
      * @param stopsOn  null: any other
+     * @param couldBeMobile without its 0 it is also how a mobile number looks: ask who has it before anything else, it may be a stranger's
      */
     public record NumberToCall(UUID shopId, String salonName, long shopCode, String number, Instant since, Bookings bookings,
-                               LocalDate stopsOn) {
+                               LocalDate stopsOn, boolean couldBeMobile) {
     }
 
     /**

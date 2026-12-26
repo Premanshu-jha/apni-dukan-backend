@@ -215,7 +215,8 @@ public class SalonPageDesk {
         return numbers.toCall(needed, skip, LISTED).stream().map(n -> {
             boolean ahead = n.urgency() == PublicNumberStore.Urgency.UNTIL_THE_DAY && day != null;
             return new NumberToCall(n.shopId(), n.salonName(), n.shopCode(), n.number(), n.since(), ahead ? Bookings.STOP_ON_A_DAY
-                    : n.urgency() == PublicNumberStore.Urgency.STOPPED ? Bookings.STOPPED : Bookings.ON, ahead ? day : null);
+                    : n.urgency() == PublicNumberStore.Urgency.STOPPED ? Bookings.STOPPED : Bookings.ON, ahead ? day : null,
+                    n.number().matches("0[6-9][0-9]{9}"));
         }).toList();
     }
 
