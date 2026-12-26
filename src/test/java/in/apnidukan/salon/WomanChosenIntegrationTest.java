@@ -359,28 +359,28 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
 
     @Test
     void somebodyElseUnderHerProfileIsToldAndTheCustomerCancelsFree() {
-        for (Boolean said : new Boolean[] {false, null}) {
-            CLOCK.set(NOW.plus(Duration.ofMinutes(20)));
-            Object saved = ok(rename(lakshmi, "Raju", said));
-            assertThat(field(saved, "womanTickEnded")).isEqualTo(true);
-            assertThat(changes()).containsExactly(NOW_RAJU);
-            Object seen = mine();
-            assertThat(field(seen, "barberChanged")).isEqualTo(true);
-            assertThat(field(field(seen, "barber"), "name")).isEqualTo("Raju");
-            assertThat(field(field(seen, "requestedBarber"), "name")).isEqualTo("Lakshmi");
-            assertThat(field(seen, "lateCancelFrom")).isEqualTo(START.toString());
-            assertThat(field(seen, "salonSaysYes")).as("the salon didn't say so").isEqualTo(false);
-            assertThat(field(field(seen, "cantFind"), "wontCount")).isEqualTo(true);
-            CLOCK.set(START.minus(Duration.ofMinutes(5)));
-            assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(false);
-            assertThat(strikes()).isZero();
+        // Not said (an older app): nothing is guessed, nothing is saved
+        Reply unsaid = rename(lakshmi, "Raju", null);
+        assertThat(unsaid.status()).as(unsaid.text()).isEqualTo(409);
+        assertThat(unsaid.code()).isEqualTo("SAME_PERSON_NEEDED");
+        assertThat(field(profile(lakshmi), "name")).isEqualTo("Lakshmi");
+        assertThat(field(profile(lakshmi), "woman")).isEqualTo(true);
+        assertThat(changes()).isEmpty();
+        assertThat(field(mine(), "barberChanged")).isEqualTo(false);
 
-            CLOCK.set(NOW);
-            jdbc.update("DELETE FROM notification_jobs");
-            ok(rename(lakshmi, "Lakshmi", true));
-            women(lakshmi, fatima);
-            booking = book(lakshmi, START);
-        }
+        Object saved = ok(rename(lakshmi, "Raju", false));
+        assertThat(field(saved, "womanTickEnded")).isEqualTo(true);
+        assertThat(changes()).containsExactly(NOW_RAJU);
+        Object seen = mine();
+        assertThat(field(seen, "barberChanged")).isEqualTo(true);
+        assertThat(field(field(seen, "barber"), "name")).isEqualTo("Raju");
+        assertThat(field(field(seen, "requestedBarber"), "name")).isEqualTo("Lakshmi");
+        assertThat(field(seen, "lateCancelFrom")).isEqualTo(START.toString());
+        assertThat(field(seen, "salonSaysYes")).as("the salon didn't say so").isEqualTo(false);
+        assertThat(field(field(seen, "cantFind"), "wontCount")).isEqualTo(true);
+        CLOCK.set(START.minus(Duration.ofMinutes(5)));
+        assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(false);
+        assertThat(strikes()).isZero();
     }
 
     @Test
@@ -409,7 +409,8 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
         women(fatima);
         assertThat(field(profile(lakshmi), "woman")).isEqualTo(false);
         assertThat(field(profile(lakshmi), "askSamePerson")).as("somebody chose her").isEqualTo(true);
-        assertThat(field(ok(rename(lakshmi, "Raju", null)), "womanTickEnded")).isEqualTo(false);
+        assertThat(rename(lakshmi, "Raju", null).code()).isEqualTo("SAME_PERSON_NEEDED");
+        assertThat(field(ok(rename(lakshmi, "Raju", false)), "womanTickEnded")).isEqualTo(false);
         assertThat(changes()).containsExactly(NOW_RAJU);
         ok(post("/bookings/" + booking + "/keep-barber", map("barberId", lakshmi), asha));
         ok(rename(lakshmi, "Suresh", false));
@@ -489,14 +490,14 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
 
     @Test
     void somebodyElseHasNeitherHerFaceNorWhatSheIsBestAt() throws Exception {
-        for (Boolean said : new Boolean[] {true, null, false}) {
+        for (Boolean said : new Boolean[] {true, false}) {
             Object file = field(ok(upload("STAFF_PHOTO", owner, TestPictures.jpeg(1))), "id");
             ok(put("/salon/staff/" + lakshmi + "/photo", map("fileId", file), owner));
             ok(put("/salon/staff/" + lakshmi + "/best-at", map("version", field(profile(lakshmi), "version"), "serviceIds", List.of(haircut)),
                     owner));
             assertThat(field(field(mine(), "barber"), "photoUrl")).isNotNull();
             boolean gone = Boolean.FALSE.equals(said);
-            Object saved = ok(rename(lakshmi, gone ? "Raju" : said == null ? "Lakshmi K" : "Laxmi", said));
+            Object saved = ok(rename(lakshmi, gone ? "Raju" : "Laxmi", said));
             for (Object shown : List.of(saved, profile(lakshmi))) {
                 assertThat(field(shown, "photoFileId")).as("said " + said).isEqualTo(gone ? null : file);
                 assertThat((List<?>) field(shown, "bestAt")).hasSize(gone ? 0 : 1);

@@ -362,7 +362,10 @@ class SalonPageIntegrationTest extends SalonPageTestBase {
         Object same = ok(call(patch, "/salon/staff/" + lakshmi, map("version", version(lakshmi), "name", "LAKSHMI"), owner));
         assertThat(field(same, "womanTickEnded")).as("the same name").isEqualTo(false);
         assertThat(filtered()).isEqualTo(1);
-        Object raju = ok(call(patch, "/salon/staff/" + lakshmi, map("version", version(lakshmi), "name", "Raju"), owner));
+        assertThat(call(patch, "/salon/staff/" + lakshmi, map("version", version(lakshmi), "name", "Raju"), owner).code())
+                .as("the server never guesses").isEqualTo("SAME_PERSON_NEEDED");
+        assertThat(filtered()).isEqualTo(1);
+        Object raju = ok(call(patch, "/salon/staff/" + lakshmi, map("version", version(lakshmi), "name", "Raju", "samePerson", false), owner));
         assertThat(field(raju, "womanTickEnded")).isEqualTo(true);
         assertThat(field(raju, "woman")).isEqualTo(false);
         nobodyIsAWoman();
