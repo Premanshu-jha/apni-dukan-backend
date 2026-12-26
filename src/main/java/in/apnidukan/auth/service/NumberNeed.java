@@ -51,7 +51,7 @@ final class NumberNeed implements NumberNeeded {
         if (!inForce) {
             return Who.NOBODY;
         }
-        return everybodyFrom != null && !LocalDate.now(clock.withZone(INDIA)).isBefore(everybodyFrom) ? Who.EVERYBODY : Who.NEW_SALONS;
+        return everybodyFrom != null && !LocalDate.ofInstant(clock.instant(), INDIA).isBefore(everybodyFrom) ? Who.EVERYBODY : Who.NEW_SALONS;
     }
 
     @Override
