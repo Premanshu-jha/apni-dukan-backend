@@ -14,8 +14,10 @@ git checkout -q src
 
 # A try of the smallest fix for "Redis is down and every answer takes seconds": a third jar, for one run only
 mkdir -p /tmp/jar && (cd /tmp/jar && unzip -q -o /tmp/server.jar)
-J=$(for j in /tmp/jar/BOOT-INF/lib/*.jar; do unzip -l "$j" 2>/dev/null | grep -q 'LettuceClientOptionsBuilderCustomizer.class' && echo "$j"; done | head -1)
-P=$(unzip -l "$J" | grep -o '[a-z/]*LettuceClientOptionsBuilderCustomizer.class' | sed 's/.class//; s#/#.#g'); echo "customizer: $P"
+set +o pipefail
+P=$(for j in /tmp/jar/BOOT-INF/lib/*redis*.jar; do unzip -l "$j"; done | grep -o '[a-z/]*/LettuceClientOptionsBuilderCustomizer[.]class' | head -1 | sed 's/[.]class//; s#/#.#g')
+set -o pipefail
+echo "customizer: $P"
 cat > src/main/java/in/apnidukan/config/RedisDownFast.java <<J2
 package in.apnidukan.config;
 
