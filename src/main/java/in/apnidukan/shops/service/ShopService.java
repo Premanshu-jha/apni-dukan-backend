@@ -226,6 +226,7 @@ public class ShopService implements ShopMemberships {
             if (described) {
                 boolean waits = askedBrand && recheck(shop, userId);   // our team looks at a brand before customers see it
                 saveShop(shop);
+                listeners.forEach(l -> l.described(shop.getId()));
                 if (waits) {
                     assignments.startedWaiting(shop.getId(), "RECHECK");
                 }
@@ -255,6 +256,9 @@ public class ShopService implements ShopMemberships {
         }
         if (moved) {
             listeners.forEach(l -> l.locationChanged(shop.getId()));   // e.g. salon reminders with the new address
+        }
+        if (described) {
+            listeners.forEach(l -> l.described(shop.getId()));
         }
         if (waitsNow) {
             assignments.startedWaiting(shop.getId(), "RECHECK");
@@ -569,14 +573,10 @@ public class ShopService implements ShopMemberships {
         if (!salons.hasOpeningHours(shop.getId())) {
             missing.put("hours", "set the salon's opening hours");
         }
-        if (shop.salonCategory() != null && shop.salonLevel() == null && shop.salonLevelRequested() == null) {
-            missing.put("level", "pick the salon's level");
-        }
+        // No level any more: the salon's prices say its group (SalonPriceGroups). An older app still asks for one, and may send it
         if (!missing.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT, "REGISTRATION_INCOMPLETE",
-                    missing.containsKey("services") || missing.containsKey("hours")
-                            ? "Add the salon's services and its opening hours first." : "Pick your salon's level first.",
-                    missing);
+                    "Add the salon's services and its opening hours first.", missing);
         }
     }
 
@@ -652,8 +652,19 @@ public class ShopService implements ShopMemberships {
     /**
      * The level the owner picks, with his brand's and branch's names for a brand's (all optional: what is left out stays).
      * True when a brand waits for our team now. 400 naming brandName or branchName when a brand level lacks one.
+     *
+     * <p>Without a level (the apps since price groups): both names ask for a brand, which our team links and approves as
+     * before; a blank brandName says the salon is of none. Inside, a brand is still kept as the level CITY_BRAND: only its name
+     * and how many branches it has are shown.
      */
     private static boolean pickLevel(Shop shop, SalonLevel wanted, String brandName, String branchName, Instant now) {
+        if (wanted == null && brandName != null && brandName.isBlank()) {
+            shop.noBrand(now);
+            return false;
+        }
+        if (wanted == null && brandName != null && !shop.salonHasBrandLevel()) {
+            wanted = SalonLevel.CITY_BRAND;
+        }
         SalonLevel level = wanted != null ? wanted
                 : shop.salonLevelRequested() != null ? shop.salonLevelRequested() : shop.salonLevel();
         if (level == null) {

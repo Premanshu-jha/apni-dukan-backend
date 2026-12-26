@@ -351,6 +351,23 @@ public class Shop {
         this.updatedAt = now;
     }
 
+    /** Its level, or the one the owner asked for, is a brand's. */
+    public boolean salonHasBrandLevel() {
+        return salonLevel() != null && level.isBrand() || salonLevelRequested() != null;
+    }
+
+    /** The owner says it is of no brand (any more). A level of before price groups that is no brand's stays, for older apps. */
+    public void noBrand(Instant now) {
+        if (level != null && level.isBrand()) {
+            this.level = null;
+        }
+        this.levelRequested = null;
+        this.brandName = null;
+        this.branchName = null;
+        this.brandId = null;
+        this.updatedAt = now;
+    }
+
     /** Our team links it to a brand (null: to none). */
     public void linkBrand(UUID brandId, Instant now) {
         this.brandId = brandId;
