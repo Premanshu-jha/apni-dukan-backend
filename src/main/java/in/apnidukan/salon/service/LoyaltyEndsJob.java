@@ -36,7 +36,9 @@ import java.util.UUID;
  *       again, and nobody who stopped all messages from that salon. All of it is asked again just before each message goes
  *       (SalonStopCheck).</li>
  *   <li>While customers can't book there (paused, not paid, hidden, no number to call) it waits: "book in the app" wouldn't
- *       be true.</li>
+ *       be true. So it does while the salon hasn't paid for a month yet and would be hidden before the last day (Pooja, 27 Dec):
+ *       it goes once a payment is in, if the reward is still good then; never when that payment is for Pro, or never comes.</li>
+ *   <li>Not told: a customer whose own online booking is paused beyond the last day.</li>
  *   <li>Many salons may end on one day: at most app.loyalty.messages-per-round (600) of these wait to be sent at any time,
  *       and the sender takes messages about bookings first. What isn't reached by 8 PM goes on the next morning.</li>
  * </ul>
@@ -60,6 +62,8 @@ public class LoyaltyEndsJob {
     private final LoyaltyStore store;
     private final ShopDirectory shops;
     private final SalonSetups setups;
+    private final SalonFeatures features;
+    private final BookingPauses pauses;
     private final Notifications notifications;
     private final JobLeases leases;
     private final LongStatements statements;
@@ -67,13 +71,16 @@ public class LoyaltyEndsJob {
     private final int perRound;
     private final boolean enabled;
 
-    public LoyaltyEndsJob(LoyaltyStore store, ShopDirectory shops, SalonSetups setups, Notifications notifications,
+    public LoyaltyEndsJob(LoyaltyStore store, ShopDirectory shops, SalonSetups setups, SalonFeatures features, BookingPauses pauses,
+                          Notifications notifications,
                           JobLeases leases, LongStatements statements, Clock clock,
                           @Value("${app.loyalty.messages-per-round:600}") int perRound,
                           @Value("${app.jobs.enabled:true}") boolean enabled) {
         this.store = store;
         this.shops = shops;
         this.setups = setups;
+        this.features = features;
+        this.pauses = pauses;
         this.notifications = notifications;
         this.leases = leases;
         this.statements = statements;
@@ -151,12 +158,18 @@ public class LoyaltyEndsJob {
         if (salon.isEmpty() || setups.current(shop).closedAt(now)) {
             return Slice.NOTHING;
         }
+        Optional<LoyaltyStore.Settings> loyalty = store.settings(shop).filter(s -> s.proUntil() != null);
+        if (loyalty.isEmpty() || !loyalty.get().off() && features.pro(shop)
+                || features.hiddenUnlessPaid(shop).filter(loyalty.get().proUntil().plus(Loyalty.HONOUR)::isAfter).isPresent()) {
+            return Slice.NOTHING;   // on again, not noted yet; or nobody knows whether they can book until that day
+        }
         List<ToTell> due = store.toTell(shop, now, most);
         if (due.isEmpty()) {
             return Slice.NOTHING;
         }
         store.told(due.stream().map(ToTell::rewardId).toList(), now);
-        List<Notice> notices = due.stream().filter(d -> !d.stopped()).map(d -> notice(d, salon.get(), now)).toList();
+        List<Notice> notices = due.stream().filter(d -> !d.stopped() && Loyalty.canUse(d.ends(), pauses.until(d.userId(), now)))
+                .map(d -> notice(d, salon.get(), now)).toList();
         if (!notices.isEmpty()) {
             notifications.queueAll(notices);
         }

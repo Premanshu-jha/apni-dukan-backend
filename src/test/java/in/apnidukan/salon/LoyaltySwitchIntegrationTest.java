@@ -102,6 +102,8 @@ class LoyaltySwitchIntegrationTest {
     @Autowired LoyaltyStore loyaltyStore;
     @Autowired ShopDirectory shops;
     @Autowired SalonSetups setups;
+    @Autowired in.apnidukan.salon.service.SalonFeatures features;
+    @Autowired in.apnidukan.salon.service.BookingPauses pauses;
     @Autowired Notifications notifications;
     @Autowired JobLeases leases;
     @Autowired LongStatements statements;
@@ -447,7 +449,8 @@ class LoyaltySwitchIntegrationTest {
         }
         off();
         CLOCK.set(india("2026-12-18T10:00"));
-        LoyaltyEndsJob small = new LoyaltyEndsJob(loyaltyStore, shops, setups, notifications, leases, statements, CLOCK, 3,
+        LoyaltyEndsJob small = new LoyaltyEndsJob(loyaltyStore, shops, setups, features, pauses, notifications, leases, statements,
+                CLOCK, 3,
                 false);
         assertThat(small.runOnce()).isEqualTo(3);
         assertThat(small.runOnce()).as("those three wait still").isZero();
@@ -455,6 +458,89 @@ class LoyaltySwitchIntegrationTest {
         assertThat(small.runOnce()).isEqualTo(2);
         assertThat(small.runOnce()).isZero();
         assertThat(count("notification_jobs WHERE type = '" + LoyaltyEndsJob.TYPE + "'")).isEqualTo(5);
+    }
+
+    // ---------- never a day on which they couldn't use it (Pooja, 27 Dec) ----------
+
+    @Test
+    void afterAnUnpaidTrialTheMessageWaitsForAPaymentAndNoneGoesWhenItIsForProOrNeverComes() {
+        UUID venu = person("Venu");
+        rewardOf("U" + venu);
+        trialEnds(NOW);
+        CLOCK.set(NOW.plus(Duration.ofMinutes(5)));
+        assertThat(loyaltyJob.checkPlans()).isEqualTo(1);
+        CLOCK.set(india("2026-12-18T10:00"));
+        assertThat(endsJob.runOnce()).as("nobody knows whether he pays").isZero();
+        assertThat(map(get("/salons/" + salon, venu).body())).as("she can really book in these 3 days").containsEntry("myReward", ENDING);
+        // AutoPay approved, its first charge on its way: not a payment yet
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = 'sub_X', razorpay_status = 'AUTHENTICATED', plan = 'GROW', "
+                + "subscription_made_at = ?", Timestamp.from(CLOCK.instant()));
+        assertThat(endsJob.runOnce()).isZero();
+        // It pays for Pro: loyalty is on again, also before the hourly check has noted it
+        paid("PRO");
+        assertThat(endsJob.runOnce()).isZero();
+        // For Grow instead: now it is true
+        paid("GROW");
+        assertThat(endsJob.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT title FROM notification_jobs WHERE type = ?", String.class, LoyaltyEndsJob.TYPE))
+                .isEqualTo("Your 50% off ends on 16 January");
+    }
+
+    @Test
+    void aSalonThatNeverPaysIsHiddenAndNeitherAMessageNorItsPagePromisesTheReward() {
+        UUID venu = person("Venu");
+        rewardOf("U" + venu);
+        UUID asha = person("Asha");
+        rewardOf("U" + asha);
+        String hers = id(book(asha, india("2026-12-23T11:00"), 7_500L)).toString();
+        trialEnds(NOW);
+        CLOCK.set(NOW.plus(Duration.ofMinutes(5)));
+        loyaltyJob.checkPlans();
+        assertThat(map(get("/bookings/" + hers, asha).body())).containsEntry("rewardLastDay", LAST_DAY);
+        CLOCK.set(india("2026-12-21T10:00"));   // hidden since midnight
+        assertThat(endsJob.runOnce()).isZero();
+        assertThat(map(get("/salons/" + salon, venu).body())).containsEntry("notTakingBookings", true).containsEntry("myReward", null);
+        assertThat(map(get("/bookings/" + hers, asha).body())).as("cancelling wouldn't give her one she can use")
+                .containsEntry("rewardLastDay", null).containsEntry("totalPricePaise", 7500);
+        // Paid after all, in time: shown and told again
+        paid("START");
+        assertThat(map(get("/salons/" + salon, venu).body())).containsEntry("myReward", ENDING);
+        assertThat(map(get("/bookings/" + hers, asha).body())).containsEntry("rewardLastDay", LAST_DAY);
+        assertThat(endsJob.runOnce()).isEqualTo(1);
+    }
+
+    @Test
+    void switchedOffInTheTrialTheyAreToldAtOnceOnlyWhenTheLastDayComesBeforeItWouldBeHidden() {
+        UUID venu = person("Venu");
+        rewardOf("U" + venu);
+        trialEnds(NOW.plus(Duration.ofDays(10)));   // hidden from 31 December unless he pays; the reward runs until 16 January
+        off();
+        CLOCK.set(india("2026-12-18T10:00"));
+        assertThat(endsJob.runOnce()).isZero();
+        trialEnds(NOW.plus(Duration.ofDays(28)));   // hidden from 18 January
+        assertThat(endsJob.runOnce()).isEqualTo(1);
+    }
+
+    @Test
+    void whoseOwnBookingIsPausedBeyondTheLastDayIsNeitherToldNorShownTheReward() {
+        UUID venu = person("Venu");
+        rewardOf("U" + venu);
+        UUID asha = person("Asha");
+        rewardOf("U" + asha);
+        off();
+        CLOCK.set(india("2026-12-20T10:00"));
+        missedThree(venu, india("2026-12-19T10:00"));   // paused until 18 January
+        missedThree(asha, india("2026-12-16T10:00"));   // until 15 January: a day is left
+        assertThat(endsJob.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT user_id FROM notification_jobs WHERE type = ?", UUID.class, LoyaltyEndsJob.TYPE)).isEqualTo(asha);
+        assertThat(endsJob.runOnce()).as("and not asked about again every minute").isZero();
+        assertThat(map(get("/salons/" + salon, venu).body())).containsEntry("myReward", null);
+        assertThat(times(venu, "2026-12-21")).containsEntry("reward", null).containsEntry("loyaltyEnded", null);
+        assertThat(map(get("/salons/" + salon, asha).body())).containsEntry("myReward", ENDING);
+        assertThat(times(asha, "2026-12-21")).containsEntry("reward", ENDING);
+        // Loyalty is on: it waits for her, whatever her pause
+        on(null, null);
+        assertThat(map(get("/salons/" + salon, venu).body())).containsEntry("myReward", REWARD);
     }
 
     // ---------- many at once ----------
@@ -502,6 +588,34 @@ class LoyaltySwitchIntegrationTest {
     }
 
     // ---------- helpers ----------
+
+    /** The salon's free trial ends then, and nothing was paid. */
+    private void trialEnds(Instant at) {
+        Timestamp hidden = Timestamp.from(in.apnidukan.shops.repo.SubscriptionStore.bookableAfter(at));
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) VALUES (?, ?, ?, now(), "
+                + "now()) ON CONFLICT (shop_id) DO UPDATE SET trial_ends_at = EXCLUDED.trial_ends_at, bookable_until = "
+                + "EXCLUDED.bookable_until", salon, Timestamp.from(at), hidden);
+    }
+
+    /** A month from now is paid. */
+    private void paid(String plan) {
+        Instant until = CLOCK.instant().plus(Duration.ofDays(30));
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, paid_plan = ?, plan = ?, razorpay_status = 'ACTIVE', bookable_until = ?",
+                Timestamp.from(until), plan, plan, Timestamp.from(in.apnidukan.shops.repo.SubscriptionStore.bookableAfter(until)));
+    }
+
+    /** Three missed bookings, the last one then. */
+    private void missedThree(UUID who, Instant last) {
+        for (int i = 0; i < 3; i++) {
+            UUID a = UUID.randomUUID();
+            Instant at = last.minus(Duration.ofDays(i)).plus(Duration.ofMinutes(31L * (++phones % 9)));
+            jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, starts_at, ends_at, status, "
+                    + "created_by, created_at, updated_at) VALUES (?, ?, ?, 'BOOKING', ?, ?, '1234', ?, ?, 'NO_SHOW', ?, now(), now())", a, salon,
+                    ravi, who, "SBM" + phones, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))), who);
+            jdbc.update("INSERT INTO customer_strikes (id, customer_id, appointment_id, kind, struck_at) VALUES (?, ?, ?, 'NO_SHOW', ?)",
+                    UUID.randomUUID(), who, a, Timestamp.from(last.minus(Duration.ofDays(i))));
+        }
+    }
 
     private Map<String, Object> off() {
         Reply r = put("/salon/loyalty/switch", Map.of("on", false), owner);

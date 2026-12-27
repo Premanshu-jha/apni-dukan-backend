@@ -2664,7 +2664,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 68.25 | Written, not gone yet: loyalty is on again, or the reward is in a booking | It doesn't go | LSI `nothingGoes…` | OK-tested |
 | 68.26 | The salon is suspended, paused or not paid at 10 AM | The message waits until customers can book there, while the reward has days left | LSI `nothingGoes…` (suspended) | OK-tested |
 | 68.27 | Pro or the trial ends | The same message, the same last day | LSI `whenProEnds…` | OK-tested |
-| 68.28 | The trial ends unpaid: told on the first day, hidden after the 3 days of grace | The reward can't be used while the salon is hidden | read | INCONVENIENCE (for Pooja) |
+| 68.28 | The trial ends unpaid | No message while nobody has paid, also with AutoPay approved. Paid for Start or Grow: it goes then. For Pro, or never: none. The page names the day only while she can book | LSI `afterAnUnpaidTrial…`, `aSalonThatNeverPays…` | OK-tested |
 | 68.29 | Many salons end on one day | At most 600 of these messages wait at a time, behind those about bookings | LSI `manySalonsEnding…`, NSJT `messagesAboutBookings…` | OK-tested |
 | 68.30 | The push service was down until the evening | It goes at 10 AM, if it is still true | NSJT `aRewardsLastDay…` | OK-tested |
 | 68.31 | A booking, two walk-ins and LoyaltyJob at the moment of the tap | All go through, each reward used once, off stays off | LSI `bookingsWalkIns…` | OK-tested |
@@ -2672,6 +2672,9 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 68.33 | An older server for a while (rollback) | It counts again; forward again: off, its 30 days start anew within the hour | LSI `offStaysOff…` | OK-tested |
 | 68.34 | V325 on a salon that left Pro at 1 PM twelve days ago | Its 30 days end at midnight instead: some hours more | by hand on Postgres 16 | OK-untested |
 | 68.35 | An app customer walks in and says her number | The counter doesn't find a reward earned in the app: "Book in the app" | read | INCONVENIENCE (README) |
+| 68.36 | Switched off late in the trial, the salon would be hidden before the last day | Waits for a payment too | LSI `switchedOffInTheTrial…` | OK-tested |
+| 68.37 | Her own online booking is paused beyond the last day; until before it | No message, no reward on the page and at the times; as any other | LSI `whoseOwnBookingIsPaused…` | OK-tested |
+| 68.38 | Unpaid and hidden, her booking made with the reward | Keeps its price; the cancel sheet names no day | LSI `aSalonThatNeverPays…` | OK-tested |
 
 ## 69. A booking that reached no phone (27 Dec 2026; V327)
 
@@ -2751,3 +2754,19 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 72.8 | The salon was wrong about a miss, and he deleted the account before writing to us | The number stays paused, at most 30 days: nobody can take that back by hand | - | INCONVENIENCE (known) |
 | 72.9 | He signs up with a number never used here | He can book: as for anybody new | - | N/A-v1 |
 | 72.10 | Somebody else gets the number within the 30 days | Paused for them too, until the end | - | INCONVENIENCE (known, rare) |
+
+## 73. "Tell me when one opens" (27 Dec 2026; V333, V334)
+
+`SCI` = `SupportChatIntegrationTest`. README: "Find a ticket" and below. Screens: the admin website's builder, from the contract.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 73.1 | She asks, with another request open | A ticket of its own, on the team's list with the place, oldest first | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.2 | Nobody answers for 8 days | Late, as any ticket | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.3 | Answered, no salon for 60 days | Never due soon nor late; still open on its list | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.4 | She writes about a booking afterwards, and that is solved | Goes to the other request; this one stays open | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.5 | A salon opened: "Send & resolve" | Off the open list, in `ALL` | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.6 | She writes on it again from "My requests" 40 days later | Waits for us, 7 days from now, not late at once | SCI `writingAgain…` | OK-tested |
+| 73.7 | A fourth place while three are open | Added to the newest, both places on the list | SCI `writingAgain…` | OK-tested |
+| 73.8 | Somebody resolves it when answering "we'll write to you" | It leaves the open list: she may be forgotten | read | INCONVENIENCE (the list says so) |
+| 73.9 | She typed a problem and the request in one message | One request: our answer has to cover both | read | INCONVENIENCE |

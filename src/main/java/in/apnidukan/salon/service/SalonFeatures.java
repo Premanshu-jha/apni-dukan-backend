@@ -45,6 +45,11 @@ public class SalonFeatures {
         return plans.proEndedAt(shopId).filter(t -> !t.isAfter(now)).orElse(now);
     }
 
+    /** In or after a free trial without a payment yet: when customers stop finding the salon unless it pays; else empty. */
+    public java.util.Optional<java.time.Instant> hiddenUnlessPaid(UUID shopId) {
+        return plans.hiddenUnlessPaid(shopId);
+    }
+
     /** The salons' plans for one round of a job (each read once). */
     public Cache cache() {
         return new Cache();

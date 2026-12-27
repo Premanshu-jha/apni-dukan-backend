@@ -1488,6 +1488,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return store.find(shopId).map(r -> PlanRules.proEndedAt(r, now));
     }
 
+    /** See SalonPlanSource. */
+    @Transactional(readOnly = true)
+    public Optional<Instant> hiddenUnlessPaid(UUID shopId) {
+        return store.find(shopId).filter(PlanRules::inTrial).map(Row::bookableUntil);
+    }
+
     /** The plans in effect of several salons, in one read (those without a subscription row are left out). */
     public java.util.Map<UUID, Plan> plansInEffect(java.util.Collection<UUID> shopIds) {
         Instant now = now();

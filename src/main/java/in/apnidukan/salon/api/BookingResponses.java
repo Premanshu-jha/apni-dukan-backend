@@ -479,7 +479,8 @@ public final class BookingResponses {
      * @param rewardEnds   a booking holding a loyalty reward: when that reward stops being valid (the salon left Pro:
      *                     30 days after; or it expired already), so the cancel sheet can say it won't come back;
      *                     null when no end is set (the salon on Pro) or no reward is held (Kavya)
-     * @param rewardLastDay the last India day before rewardEnds, all of which the reward is good; null with it
+     * @param rewardLastDay the last India day before rewardEnds, all of which the reward is good; null with it, and when
+     *                      cancelling wouldn't give a reward they can use (the salon takes no bookings, theirs are paused until then)
      * @param salonPhotoUrl   the salon's photo, a link valid for at least 15 more minutes; null if none
      * @param barber          who it is with now
      * @param requestedBarber the barber the customer asked for; null for any barber. The same id as barber's with the name they chose, when

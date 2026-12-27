@@ -3324,13 +3324,17 @@ the trial; helpers read it). Off is what leaving Pro always was: nothing new cou
 - **Visits stand still.** One done while it is off never counts, also when it is read after "on"; one whose services were over before the tap
   counts, also when the automatic end notes it later (`Done.doneAt`). On again within the 30 days: rewards are normal again. After them: they
   are gone, with the visits that earned them, as after a return to Pro. `countedSince` is null when older visits go on.
+- **Never a day on which she can't use it.** Where no booking can be made until the last day (the salon isn't paid, has no number, is paused that
+  long; or her own booking is), the answers have no reward at all, and `rewardLastDay` is null (`Loyalty.canUse`).
 - **A booking made with a reward keeps its price**, whenever the visit is. Cancelled before the last day is over, the reward comes back. After it: only
   when **the salon** cancelled, and then for 30 more days (`loyalty_rewards.good_until`), also if loyalty is on again by then. One rule in SQL
   for the cancel's trigger and for Java: `loyalty_return`, `loyalty_reward_end`.
 - **`BOOKING_LOYALTY_ENDS`** (`LoyaltyEndsJob`): each app customer with an earned reward is told its last day, once per reward
   (`ends_told_at`), from 10 AM the next day, also when Pro or the trial ends. Not told: whoever has it in a booking (told if it comes back),
   whoever stopped that salon's messages, anybody once loyalty is on again; asked again just before it goes (`SalonStopCheck`). It waits
-  while customers can't book there. At most `LOYALTY_MESSAGES_PER_ROUND` (600) wait at a time, after messages about bookings; one that missed the day goes at 10 AM.
+  while customers can't book there, and in or after a trial nobody has paid for, if the salon would be hidden before the last day: once a
+  payment for Start or Grow is in (AutoPay's first charge on its way isn't one) it goes, if the reward is still good; for Pro, or without any, never.
+  Not told either: a customer whose own online booking is paused beyond the last day. At most `LOYALTY_MESSAGES_PER_ROUND` (600) wait at a time, after messages about bookings; one that missed the day goes at 10 AM.
   Walk-ins can't be reached: the owner tells them.
 
 | Call | Now | What the apps should do |
@@ -3345,8 +3349,7 @@ the trial; helpers read it). Off is what leaving Pro always was: nothing new cou
 | every booking | also `rewardLastDay` | customer app: the cancel sheet |
 
 **Known gaps.** The salon cancels ON the reward's last day: only the rest of that day is left. No message says that a reward is back for 30 days.
-A trial that ends unpaid: the message goes out while the salon still takes bookings (3 days of grace); after that customers can't
-find it, so the reward can't be used unless the owner pays. A reward earned in the app is not found at the counter by the number: a number said
+After a trial that ends unpaid the salon's page still names the last day for its 3 days of grace: she can book then. A reward earned in the app is not found at the counter by the number: a number said
 aloud is no proof of who it is, and an answer for any number would tell a barber who has an account here. It would take her own yes (as the start
 code of a booking) and a word to her when it is used. Switched off, on and off again within the minute or two before a visit is read: only the last time is known.
 
@@ -3942,6 +3945,7 @@ its payments are never reported.
 | Endpoint | Was | Now |
 |---|---|---|
 | `POST /me/notifications/read` | ids (at most 100), or none for all | also `{upTo}`: every message sent up to then (the apps send the newest message shown), any number, older pages included; a message that came after stays unread; ids and upTo together: 400 |
+| `GET /admin/tickets/tell-me` | 50 | 50 a page: `after` and `afterId` (the last one's `askedAt` and `id`, both or neither) |
 | `GET /admin/tickets/search` | at most 50 | 50 a page: `before` and `beforeId` (the last one's `lastMessageAt` and `id`, both or neither) |
 | `GET /admin/leads/due` | at most 200 | 200 a page: `afterDate` and `afterId` (the last one's `followUpOn` and `mapboxId`) |
 | `GET /admin/leads/mine` | at most 300 | 300 a page: `afterUpdatedAt` and `afterId` (each lead now has `updatedAt`) |
@@ -5013,6 +5017,11 @@ own fee):
   ticket, any case, or the account whose verified email it is now) or a mobile number (the account with that phone);
   anything else 400 `VALIDATION_FAILED` (`q`). `?requester={userId}` lists every
   ticket of one person ("N other tickets from them"). A support person finds only their own; at most 50.
+- **"Tell me when one opens"** (V333, V334): the customer app sends it as a chat message with `about: "salons/tell-me"`. It is a ticket of its
+  own (`tickets.tell_me`), never the one the chat goes on with, so solving something else never closes it.
+  `GET /api/v1/admin/tickets/tell-me?view=OPEN|ALL` → `{open, requests}`, oldest first, 50 a page (`after`, `afterId`), with her words. Our first
+  answer is due in 7 days as any; after it the ticket has no day (`Ticket.noDay`: no `dueBy`, not in Due soon, Overdue or the reminders) until she
+  writes on it again. It is resolved when she was told. At most 3 open a person; a further one is added to the newest.
 - **Move someone's open tickets** (super admins): `POST /api/v1/admin/tickets/move {fromUserId, toUserId?}` →
   `{moved, stayed}`. To one support person, or (no `toUserId`) shared out by the usual rule (fewest open). Never to
   the person who asked; `stayed` counts the open ones nobody else could take. 400 `NOT_SUPPORT` for anyone not in

@@ -259,7 +259,7 @@ class PhoneBookingsIntegrationTest extends SalonPageTestBase {
     /** What a customer is offered with this person on 31 December. */
     private List<String> free(UUID with) {
         return ((List<?>) field(ok(get("/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-31&staffId=" + with, asha)),
-                "starts")).stream().map(String::valueOf).toList();
+                "starts")).stream().map(x -> String.valueOf(field(x, "startAt"))).toList();
     }
 
     private Object onDay(String date, UUID who) {

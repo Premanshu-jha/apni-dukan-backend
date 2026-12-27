@@ -31,6 +31,11 @@ public class SubscriptionPlanSource implements SalonPlanSource {
     }
 
     @Override
+    public Optional<java.time.Instant> hiddenUnlessPaid(UUID shopId) {
+        return subscriptions.hiddenUnlessPaid(shopId);
+    }
+
+    @Override
     public Map<UUID, String> plansOf(Collection<UUID> shopIds) {
         Map<UUID, String> out = new HashMap<>();
         subscriptions.plansInEffect(shopIds).forEach((id, plan) -> out.put(id, plan.name()));

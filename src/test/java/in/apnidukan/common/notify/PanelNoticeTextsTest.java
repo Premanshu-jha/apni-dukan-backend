@@ -193,7 +193,8 @@ class PanelNoticeTextsTest {
         assertThat(NoticeTexts.body(Language.TE, named)).hasValueSatisfying(t -> assertThat(t)
                 .contains("పార్లర్\u200cలో").doesNotContain("పార్లర్లో"));
         for (String key : NoticeTexts.keys(Language.TE)) {
-            assertThat(NoticeTexts.template(Language.TE, key).orElse("")).as(key)
+            // {came} is a whole sentence with its space, never a name
+            assertThat(NoticeTexts.template(Language.TE, key).orElse("").replace("{came}", "")).as(key)
                     .doesNotContainPattern("\\}[\\u0C00-\\u0C7F]");
         }
         // No service name to say: te, kn and mr have their own words; hi and ta the same words with "visit"; English

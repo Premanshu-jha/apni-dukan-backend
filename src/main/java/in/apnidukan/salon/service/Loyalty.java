@@ -492,6 +492,20 @@ public class Loyalty {
     }
 
     /**
+     * Whether a customer can still book here with a reward that is good until {@code ends} (null: no end set). Where they can't, they aren't
+     * shown it at all: "book in the app by ..." would be for nothing. Not while the salon takes no new bookings without an end to name
+     * (not paid, no number), nor when the salon's or the customer's own pause lasts until the reward's end.
+     */
+    static boolean canUse(SalonSetups.Current salon, Instant ends, java.util.function.Supplier<Optional<Instant>> customersPause, Instant now) {
+        return !salon.stoppedAt(now) && (ends == null || (!salon.pausedAt(now) || salon.pausedUntil().isBefore(ends))
+                && canUse(ends, customersPause.get()));
+    }
+
+    static boolean canUse(Instant ends, Optional<Instant> customersPause) {
+        return ends == null || customersPause.isEmpty() || customersPause.get().isBefore(ends);
+    }
+
+    /**
      * What the customer app's free times show: the reward their next booking uses, the salon's rule while it runs (H2), and
      * that it ended, for a customer it matters to (Kabir's T9, T9b).
      */

@@ -501,6 +501,7 @@ public class BookingService {
                 current.stoppedAt(now),
                 // Kavya: the customer's earned reward here, before picking services (one read, this page only)
                 !known ? null : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
+                        .filter(r -> Loyalty.canUse(current, r.ends(), () -> pauses.until(customerId, now), now))
                         .map(r -> new RewardShown(r.percent(), Loyalty.lastDay(r.ends()))).orElse(null), card.category(), card.level(),
                 looks.brand() == null ? null : new BrandShown(looks.brand().name(),
                         looks.brand().branchName(), looks.brand().branches()),
@@ -758,7 +759,8 @@ public class BookingService {
         // (Pooja's H2: a new booking's reward and the salon's rule in one read)
         Loyalty.FreeTimes freeTimes = except != null ? null : loyalty.forFreeTimes(salonId, Loyalty.online(customerId), now);
         Optional<in.apnidukan.salon.repo.LoyaltyStore.Reward> reward = starts.isEmpty() ? Optional.empty()
-                : except != null ? loyalty.heldToShow(except) : freeTimes.reward();
+                : except != null ? loyalty.heldToShow(except) : freeTimes.reward()
+                        .filter(r -> Loyalty.canUse(current, r.ends(), () -> pauses.until(customerId, now), now));
         Set<OfferPriceView> offerPrices = new LinkedHashSet<>();
         Set<RewardPriceView> rewardPrices = new LinkedHashSet<>();
         List<Slot> slots = new ArrayList<>();
@@ -1721,6 +1723,10 @@ public class BookingService {
         Map<UUID, Integer> rewarded = loyalty.percents(booked);
         // Kavya: when a held reward stops being valid (read only for visits priced with one)
         Map<UUID, Instant> rewardEnds = loyalty.heldEnds(rewarded.keySet());
+        // "If you cancel, you can use it again until ...": only where that is so
+        Map<UUID, LocalDate> usableUntil = list.stream().filter(a -> rewardEnds.get(a.id()) != null && a.customerId() != null)
+                .filter(a -> Loyalty.canUse(setups.current(a.shopId()), rewardEnds.get(a.id()), () -> this.pauses.until(a.customerId(), now), now))
+                .collect(Collectors.toMap(Appointment::id, a -> Loyalty.lastDay(rewardEnds.get(a.id()))));
         Set<UUID> missed = list.stream().filter(a -> a.status() == AppointmentStatus.NO_SHOW
                 || a.status() == AppointmentStatus.CANCELLED_BY_CUSTOMER).map(Appointment::id).collect(Collectors.toSet());
         Set<UUID> struck = missed.isEmpty() ? Set.of() : strikes.struck(missed);
@@ -1751,7 +1757,7 @@ public class BookingService {
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
                             && !a.shopId().equals(worksAt) && !ratedRecently.contains(a.id()) ? rateUntil(a) : null,
-                    false, rewardEnds.get(a.id()), Loyalty.lastDay(rewardEnds.get(a.id())),
+                    false, rewardEnds.get(a.id()), usableUntil.get(a.id()),
                     shown(a, barbers.get(a.staffId()), formers, ahead(a) ? photos : Map.of()),
                     a.requestedStaffId() == null ? null : a.askedForIsGone() ? new BarberShown(a.requestedStaffId(), a.askedName(), null,
                             a.askedPerson() == null ? 1 : a.askedPerson()) : shown(a, barbers.get(a.requestedStaffId()), formers, Map.of()),

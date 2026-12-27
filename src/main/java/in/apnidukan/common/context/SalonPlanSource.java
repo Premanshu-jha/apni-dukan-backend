@@ -23,6 +23,14 @@ public interface SalonPlanSource {
         return Optional.empty();
     }
 
+    /**
+     * For a salon whose free trial no paid month has followed (an AutoPay approved, or its first charge on its way, isn't one): when
+     * customers stop finding it unless it pays. Empty for any other.
+     */
+    default Optional<java.time.Instant> hiddenUnlessPaid(UUID shopId) {
+        return Optional.empty();
+    }
+
     /** The plans of several salons (those with a subscription; the others left out), for a job's batch. */
     default Map<UUID, String> plansOf(Collection<UUID> shopIds) {
         Map<UUID, String> out = new HashMap<>();
