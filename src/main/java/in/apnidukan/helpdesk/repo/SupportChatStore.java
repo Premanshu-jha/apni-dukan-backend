@@ -38,12 +38,16 @@ public class SupportChatStore {
             + "WHERE t.requester_id = ? ORDER BY m.seq LIMIT ?";
     private static final String BY_CLIENT_ID = "SELECT " + ROW_COLUMNS + " FROM ticket_messages m JOIN tickets t "
             + "ON t.id = m.ticket_id WHERE m.author_id = ? AND m.client_message_id = ?";
+    /** "Tell me when one opens" of theirs, still open, the newest first. */
+    private static final String TELL_ME = "SELECT id FROM tickets WHERE requester_id = ? AND tell_me AND status <> 'RESOLVED' "
+            + "ORDER BY created_at DESC, id LIMIT ?";
     /**
-     * The ticket a message goes to: one written in an app (never a "Call me back", which is a phone call to make), not
+     * The ticket a message goes to: one written in an app (never a "Call me back", which is a phone call to make, nor a "Tell me when
+     * one opens", which stays open for months and is solved only when we told them), not
      * resolved, else resolved after a moment; the one last written on.
      */
     private static final String CURRENT = "SELECT id FROM tickets WHERE requester_id = ? "
-            + "AND source IN ('CUSTOMER', 'PARTNER') AND callback_at IS NULL AND (status <> 'RESOLVED' "
+            + "AND source IN ('CUSTOMER', 'PARTNER') AND callback_at IS NULL AND NOT tell_me AND (status <> 'RESOLVED' "
             + "OR resolved_at >= ?) ORDER BY (status = 'RESOLVED'), last_message_at DESC, id LIMIT 1";
 
     /** The lines between the messages: their tickets' beginnings, resolves and reopens (ix_ticket_events_turns). */
@@ -149,6 +153,12 @@ public class SupportChatStore {
     public Optional<UUID> current(UUID personId, Instant resolvedSince) {
         return jdbc.query(CURRENT, (rs, i) -> rs.getObject(1, UUID.class), personId, Timestamp.from(resolvedSince))
                 .stream().findFirst();
+    }
+
+    /** Their newest open "Tell me when one opens" once they have {@code most} of them: the next one is added to it. */
+    public Optional<UUID> tellMeToAddTo(UUID personId, int most) {
+        List<UUID> open = jdbc.query(TELL_ME, (rs, i) -> rs.getObject(1, UUID.class), personId, most);
+        return open.size() < most ? Optional.empty() : Optional.of(open.get(0));
     }
 
     /**

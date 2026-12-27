@@ -132,6 +132,17 @@ public class TicketAdminController {
         return tickets.search(me(), q, requester, before, beforeId);
     }
 
+    /**
+     * "Tell me when one opens": who asked, with the place they wrote, the oldest first, 50 a page (the next one with the last one's
+     * askedAt and id as after and afterId, both or neither). view: OPEN (default) or ALL. Writing and resolving: the ticket's own page.
+     */
+    @GetMapping("/tell-me")
+    public TicketService.TellMeList tellMe(@RequestParam(required = false) String view,
+                                           @RequestParam(required = false) Instant after,
+                                           @RequestParam(required = false) UUID afterId) {
+        return tickets.tellMe(me(), view, after, afterId);
+    }
+
     /** Super admins: every open ticket of one person to another (toUserId), or (null) shared out by the rule. */
     @PostMapping("/move")
     public TicketService.Moved move(@Valid @RequestBody Move body) {

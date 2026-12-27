@@ -49,6 +49,8 @@ import java.util.stream.Stream;
 public class SupportChat {
 
     /** Messages one person may write in an hour, here and on "My requests" together: a fast talker, not a script. */
+    /** So many open "Tell me when one opens" of one person; one more is added to the newest. */
+    static final int TELL_ME_OPEN = 3;
     static final int PER_HOUR = 60;
     /** ...and in 24 hours; fewer for someone whose email we don't know (a number alone costs a script little). */
     static final int PER_DAY = 150;
@@ -224,7 +226,8 @@ public class SupportChat {
         int perDay = perDay(users, userId);
         requireRoom(userId, perDay, clock.instant());
         // Only a message that may need somebody given to it takes the helpdesk-wide lock (as TicketService.addToMine)
-        Optional<Ticket> seen = current(userId, clock.instant());
+        boolean tellMe = in.app() == TicketSource.CUSTOMER && TicketService.TELL_ME.equals(screen);
+        Optional<Ticket> seen = goesTo(userId, tellMe, clock.instant());
         boolean mayAssign = seen.isEmpty() || !assigner.mayReceive(seen.get().assigneeId());
         if (mayAssign) {
             assigner.lock();
@@ -242,7 +245,7 @@ public class SupportChat {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
         }
         requireRoom(userId, perDay, now);
-        Ticket t = current(userId, now).flatMap(x -> store.lock(x.id())).orElse(null);
+        Ticket t = goesTo(userId, tellMe, now).flatMap(x -> store.lock(x.id())).orElse(null);
         Outcome outcome;
         if (t == null) {
             if (!mayAssign) {
@@ -252,6 +255,9 @@ public class SupportChat {
             }
             t = tickets.open(in.app(), title(in, text), userId, users.verifiedEmail(userId).orElse(null), null, text,
                     0, null, true, screen, now);
+            if (tellMe) {
+                store.tellMe(t.id());
+            }
             outcome = Outcome.STARTED;
         } else {
             outcome = t.status() == TicketStatus.RESOLVED ? Outcome.REOPENED : Outcome.ADDED;
@@ -261,6 +267,11 @@ public class SupportChat {
         chat.describe(t.id(), message, in.clientMessageId(), in.app().name(), in.topic(), in.bookingId());
         tickets.attach(t, userId, files);
         return sent(outcome, chat.byClientId(userId, in.clientMessageId()).orElseThrow(), now);
+    }
+
+    /** "Tell me when one opens" is a request of its own (up to {@link #TELL_ME_OPEN} open ones); anything else goes on as before. */
+    private Optional<Ticket> goesTo(UUID userId, boolean tellMe, Instant now) {
+        return tellMe ? chat.tellMeToAddTo(userId, TELL_ME_OPEN).flatMap(store::find) : current(userId, now);
     }
 
     /** Not resolved, or resolved within 7 days. */
@@ -426,7 +437,7 @@ public class SupportChat {
 
     /**
      * A request behind the conversation.
-     * @param dueBy          by when it is resolved, as we promise; null once it is
+     * @param dueBy          by when it is resolved, as we promise; null once it is, and while nobody can say (Ticket.noDay)
      * @param writingReopens resolved less than 7 days ago: the next message opens it again (later: a new one)
      */
     public record RequestView(UUID id, String number, TicketStatus status, Instant dueBy, Instant resolvedAt,
@@ -434,7 +445,7 @@ public class SupportChat {
         static RequestView of(Ticket t, Instant now) {
             boolean resolved = t.status() == TicketStatus.RESOLVED;
             return new RequestView(t.id(), t.label(), t.status(),
-                    resolved ? null : t.dueFrom().plus(Duration.ofDays(TicketService.DUE_DAYS)),
+                    resolved || t.noDay() ? null : t.dueFrom().plus(Duration.ofDays(TicketService.DUE_DAYS)),
                     resolved ? t.resolvedAt() : null, resolved && t.resolvedAt() != null
                     && !t.resolvedAt().isBefore(now.minus(TicketService.CLOSED_AFTER)));
         }

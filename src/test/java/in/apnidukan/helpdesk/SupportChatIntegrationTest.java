@@ -711,6 +711,95 @@ class SupportChatIntegrationTest {
 
     // ---------- helpers ----------
 
+    // ---------- "Tell me when one opens" ----------
+
+    @Test
+    void whoAsksToBeToldWhenASalonOpensIsOnTheTeamsListOldestFirstAndNeverLateOnceAnswered() {
+        String mine = ticket(write(ravi, "My booking is not showing"));
+        CLOCK.advance(Duration.ofMinutes(1));
+        Reply asked = tellMe(ravi, "Please tell me when a salon opens near me.\nLocation: 28.627, 77.372");
+        assertThat(field(asked.body(), "outcome")).as("a request of its own").isEqualTo("STARTED");
+        assertThat(field(field(asked.body(), "request"), "dueBy")).isNotNull();
+        String request = ticket(asked);
+        assertThat(request).isNotEqualTo(mine);
+        CLOCK.advance(Duration.ofMinutes(1));
+        UUID asha = person("9000000003");
+        String hers = ticket(tellMe(asha, "Location: Kharadi"));
+
+        Object list = get("/admin/tickets/tell-me", boss).body();
+        assertThat(field(list, "open")).isEqualTo(2);
+        assertThat((List<?>) field(list, "requests")).extracting(r -> field(r, "id")).containsExactly(request, hers);
+        Object first = ((List<?>) field(list, "requests")).get(0);
+        assertThat(field(first, "words")).isEqualTo("Please tell me when a salon opens near me.\nLocation: 28.627, 77.372");
+        assertThat(field(first, "status")).isEqualTo("OPEN");
+        assertThat(field(first, "answeredAt")).isNull();
+
+        // Not answered for 8 days: late, as any ticket. Answered: no day any more, still open on its list
+        CLOCK.advance(Duration.ofDays(8));
+        assertThat(ids(get("/admin/tickets?view=OVERDUE", boss))).contains(request, hers, mine);
+        answer(request, "We'll write to you here when a salon opens near you.", false);
+        assertThat(ids(get("/admin/tickets?view=OVERDUE", boss))).contains(hers, mine).doesNotContain(request);
+        assertThat(ids(get("/admin/tickets?view=DUE_SOON", boss))).doesNotContain(request);
+        assertThat(field(get("/admin/tickets/counts", boss).body(), "overdue")).isEqualTo(2);
+        Object waiting = ((List<?>) field(get("/admin/tickets/tell-me", boss).body(), "requests")).get(0);
+        assertThat(field(waiting, "status")).isEqualTo("WAITING");
+        assertThat(field(waiting, "answeredAt")).isEqualTo(CLOCK.instant().toString());
+        CLOCK.advance(Duration.ofDays(60));
+        assertThat(ids(get("/admin/tickets?view=OVERDUE", boss))).doesNotContain(request);
+
+        // What she writes next in the chat is about something else: never put on it, so solving that never closes this
+        assertThat(ticket(write(ravi, "And my booking?"))).isEqualTo(mine);
+        answer(mine, "Found it.", true);
+        assertThat(field(get("/admin/tickets/tell-me", boss).body(), "open")).isEqualTo(2);
+
+        // A salon opened: told and solved. It leaves the open list
+        answer(request, "A salon opened near you.", true);
+        list = get("/admin/tickets/tell-me", boss).body();
+        assertThat(field(list, "open")).isEqualTo(1);
+        assertThat((List<?>) field(list, "requests")).extracting(r -> field(r, "id")).containsExactly(hers);
+        assertThat((List<?>) field(get("/admin/tickets/tell-me?view=ALL", boss).body(), "requests")).extracting(r -> field(r, "status"))
+                .containsExactly("RESOLVED", "OPEN");
+        assertThat(get("/admin/tickets/tell-me", asha).status()).isEqualTo(403);
+        assertThat(get("/admin/tickets/tell-me?view=LATE", boss).status()).isEqualTo(400);
+    }
+
+    @Test
+    void writingAgainOnAnAnsweredRequestGivesItADayFromThenAndTheFourthOpenOneJoinsTheNewest() {
+        String request = ticket(tellMe(ravi, "Location: Kharadi"));
+        answer(request, "We'll write to you here.", false);
+        CLOCK.advance(Duration.ofDays(40));
+        Reply again = call(HttpMethod.POST, "/helpdesk/tickets/" + request + "/messages", Map.of("message", "Any news?"), token(ravi));
+        assertThat(again.status()).as(again.text()).isLessThan(300);
+        assertThat(ids(get("/admin/tickets?view=OPEN", boss))).contains(request);
+        assertThat(ids(get("/admin/tickets?view=OVERDUE", boss))).as("asked now, not 40 days ago").isEmpty();
+
+        CLOCK.advance(Duration.ofMinutes(1));
+        tellMe(ravi, "Location: Wagholi");
+        CLOCK.advance(Duration.ofMinutes(1));
+        String third = ticket(tellMe(ravi, "Location: Hadapsar"));
+        CLOCK.advance(Duration.ofMinutes(1));
+        assertThat(ticket(tellMe(ravi, "Location: Baner"))).isEqualTo(third);
+        Object list = get("/admin/tickets/tell-me", boss).body();
+        assertThat(field(list, "open")).isEqualTo(3);
+        List<?> all = (List<?>) field(list, "requests");
+        assertThat(field(all.get(2), "words")).isEqualTo("Location: Hadapsar\n\nLocation: Baner");
+        Object rest = get("/admin/tickets/tell-me?after=" + field(all.get(0), "askedAt") + "&afterId=" + field(all.get(0), "id"), boss).body();
+        assertThat((List<?>) field(rest, "requests")).extracting(r -> field(r, "id"))
+                .containsExactly(field(all.get(1), "id"), field(all.get(2), "id"));
+    }
+
+    private Reply tellMe(UUID who, String text) {
+        Map<String, Object> m = message(text, UUID.randomUUID());
+        m.put("about", "salons/tell-me");
+        Reply r = write(who, m);
+        assertThat(r.status()).as(r.text()).isLessThan(300);
+        return r;
+    }
+
+    private static List<String> ids(Reply list) {
+        return ((List<?>) list.body()).stream().map(t -> (String) field(t, "id")).toList();
+    }
+
     private static Map<String, Object> noChat() {
         Map<String, Object> none = new HashMap<>();
         none.put("messages", List.of());

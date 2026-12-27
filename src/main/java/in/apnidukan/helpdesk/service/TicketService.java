@@ -504,6 +504,9 @@ public class TicketService {
                         assignee == null ? "Nobody is in support" : "Given to " + name(assignee), now);
             }
         }
+        if (t.noDay()) {
+            store.reopened(t.id(), now);   // she wrote on it again after our answer: the days to answer that count from here
+        }
         if (t.status() == TicketStatus.RESOLVED) {
             // A new complaint now: its days to resolve count from here (the event keeps each round's due day: provable later)
             store.addEvent(t.id(), null, "REOPENED", "They wrote again (due by "
@@ -1343,6 +1346,54 @@ public class TicketService {
     @Transactional(readOnly = true)
     public List<Summary> search(UUID adminId, String q, UUID requester) {
         return search(adminId, q, requester, null, null);
+    }
+
+    /** The customer app's screen of "Tell me when one opens": what such a message carries as {@code about}. */
+    static final String TELL_ME = "salons/tell-me";
+
+    /**
+     * Who asked to be told when a salon opens near them, the oldest first, 50 a page: the next page after the last one's (askedAt, id),
+     * both or neither. A support person sees their own, as in every list. Resolve one once they were told.
+     * @param view OPEN (the default: not told yet) or ALL
+     */
+    @Transactional(readOnly = true)
+    public TellMeList tellMe(UUID adminId, String view, Instant after, UUID afterId) {
+        TeamRole role = requireHandles(adminId);
+        String v = view == null || view.isBlank() ? "OPEN" : view.toUpperCase(Locale.ROOT);
+        if (!v.equals("OPEN") && !v.equals("ALL")) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid", Map.of("view", "OPEN or ALL"));
+        }
+        if ((after == null) != (afterId == null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("afterId", "send after and afterId together"));
+        }
+        UUID only = role == TeamRole.SUPPORT ? adminId : null;
+        List<TicketStore.TellMe> found = store.tellMe(only, v.equals("ALL"), after, afterId, PAGE);
+        Set<UUID> people = new HashSet<>();
+        found.forEach(t -> {
+            addIfSet(people, t.requesterId());
+            addIfSet(people, t.assigneeId());
+        });
+        Map<UUID, String> names = people.isEmpty() ? Map.of() : names(people);
+        return new TellMeList(store.tellMeOpen(only), found.stream().map(t -> new TellMeRequest(t.id(), Ticket.label(t.number()), t.status(),
+                t.requesterId() == null ? DELETED : names.getOrDefault(t.requesterId(), DELETED), t.words(), t.askedAt(), t.answeredAt(),
+                t.resolvedAt(), t.assigneeId() == null ? null : names.getOrDefault(t.assigneeId(), DELETED))).toList());
+    }
+
+    /** @param open how many are still open in all, whatever the page and view */
+    public record TellMeList(long open, List<TellMeRequest> requests) {
+        public TellMeList {
+            requests = List.copyOf(requests);
+        }
+    }
+
+    /**
+     * @param status     OPEN: she waits for our answer. WAITING: answered, no salon yet. RESOLVED: told, done
+     * @param words      what she wrote, with the place; null once forgotten
+     * @param answeredAt when we last wrote to her on it; null: never
+     */
+    public record TellMeRequest(UUID id, String number, TicketStatus status, String requester, String words, Instant askedAt,
+                                Instant answeredAt, Instant resolvedAt, String assigneeName) {
     }
 
     /** search() one page at a time (see above). */
@@ -2706,7 +2757,7 @@ public class TicketService {
         return new Summary(t.id(), t.label(), t.subject(), t.status(), t.source(), displayName(t, names),
                 t.assigneeId(), t.assigneeId() == null ? null : names.getOrDefault(t.assigneeId(), DELETED),
                 t.createdAt(), t.lastMessageAt(), t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()),
-                t.status() == TicketStatus.RESOLVED ? null
+                t.status() == TicketStatus.RESOLVED || t.noDay() ? null
                         : t.callbackWaiting() && t.callbackDueAt() != null ? t.callbackDueAt()
                         : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
                 t.notAcknowledged(), t.reopenedAt(), preview == null ? null : preview.body(),
@@ -2827,7 +2878,7 @@ public class TicketService {
      * @param assigneeName null when Unassigned
      * @param requesterPhone the WhatsApp number it came from ("+91 98480 12345"), or null
      * @param dueBy        when the grievance promise says it is resolved by ({@value #DUE_DAYS} days after it came);
-     *                     null once resolved
+     *                     null once resolved, and for a "Tell me when one opens" we answered ({@link Ticket#noDay})
      * @param notAcknowledged the "we've got it" (email or WhatsApp) was skipped, cancelled or not delivered
      * @param reopenedAt   when it was last opened again after a resolve (its dueBy counts from here); null: never
      * @param preview      the newest message's first {@value #PREVIEW} characters (lists and search; null on a
@@ -3036,7 +3087,7 @@ public class TicketService {
         static MyTicket of(Ticket t, Instant lastReplyAt, Instant now) {
             boolean resolved = t.status() == TicketStatus.RESOLVED;
             return new MyTicket(t.id(), t.label(), t.subject(), t.status(), t.createdAt(), t.lastMessageAt(),
-                    lastReplyAt, t.source(), resolved ? null : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
+                    lastReplyAt, t.source(), resolved || t.noDay() ? null : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
                     resolved ? t.resolvedAt() : null,
                     !resolved || (t.resolvedAt() != null && !t.resolvedAt().isBefore(now.minus(CLOSED_AFTER))));
         }

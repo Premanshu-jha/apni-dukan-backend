@@ -105,7 +105,7 @@ public class TicketTeamWork implements TeamWork {
             out.add(once(userId, ACKNOWLEDGE, t, since(t, last), last ? "Last call: tell them we have it" : "Tell them we have it", "Ticket " + label
                     + " must be acknowledged by " + TIME.format(acknowledgeBy) + "." + nobody));
         }
-        if (!now.isBefore(t.dueFrom().plus(Duration.ofDays(TicketService.DUE_SOON_DAYS)))) {
+        if (!t.noDay() && !now.isBefore(t.dueFrom().plus(Duration.ofDays(TicketService.DUE_SOON_DAYS)))) {
             boolean last = !now.isBefore(t.dueFrom().plus(Duration.ofDays(TicketService.DUE_DAYS)).minus(LAST_DUE));
             out.add(once(userId, DUE, t, since(t, last), last ? "Last call: a ticket is due" : "A ticket is due", "Ticket " + label + " was promised by "
                     + DAY.format(t.dueFrom().plus(Duration.ofDays(TicketService.DUE_DAYS))) + "." + nobody));
