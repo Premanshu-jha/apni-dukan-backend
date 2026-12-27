@@ -37,7 +37,8 @@ class SignInNumberSeenIntegrationTest extends SalonPageTestBase {
     void heChangesItHimself() {
         showsHisOwn();
         assertThat(seesPhone(owner)).as("said before the codes go out").isEqualTo(true);
-        Object user = field(ok(change(owner, NEW)), "user");
+        Object moved = ok(change(owner, NEW));
+        Object user = field(moved, "user");
         assertThat(field(user, "phone")).isEqualTo(NEW);
         assertThat(field(user, "customersSeePhone")).isEqualTo(true);
         assertThat(seen()).isEqualTo(NEW);
@@ -45,6 +46,9 @@ class SignInNumberSeenIntegrationTest extends SalonPageTestBase {
         assertThat(jdbc.queryForObject("SELECT url FROM notification_jobs WHERE type = 'SALON_NUMBER_CHANGED'", String.class))
                 .isEqualTo("/setup/number");
         assertThat(movedEmail(owner)).contains(EMAILED).contains("If this wasn't you");
+        Object renewed = field(ok(signedOut("/auth/refresh", map("refreshToken", field(moved, "refreshToken")))), "user");
+        assertThat(((Map<?, ?>) renewed).containsKey("customersSeePhone")).as("there, not looked up").isTrue();
+        assertThat(field(renewed, "customersSeePhone")).isNull();
         // The salon app lists it; "account moved" is in no list
         assertThat(String.valueOf(ok(get("/me/notifications?app=partner", owner)))).contains("SALON_NUMBER_CHANGED")
                 .doesNotContain("ACCOUNT_MOVED");

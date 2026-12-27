@@ -1,7 +1,5 @@
 package in.apnidukan.common.context;
 
-import in.apnidukan.common.context.ShopMemberships.Membership;
-
 import java.util.UUID;
 
 /**
@@ -12,9 +10,6 @@ public interface SignInNumberSeen {
 
     /** His salon's page shows customers the number he signs in with, whatever it is changed to. False for anybody without a salon. */
     boolean byCustomers(UUID userId);
-
-    /** The same for somebody whose membership was just read (a sign-in, a refresh): nothing more is read unless he owns a salon. Null: in none. */
-    boolean byCustomers(Membership his);
 
     /**
      * He signs in with another number from now on. In the change's own transaction, once it is written: if customers see it, he gets one

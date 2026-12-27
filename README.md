@@ -2739,10 +2739,9 @@ The answer goes when its owner leaves the salon or the salon closes.
 all of them: "change number" in either app (`AuthService.changePhone`), "lost phone" (`completeRecovery`), and our Team page for one of us who
 owns a salon (`AdminTeamService.edit`). Each writes one `SALON_NUMBER_CHANGED` in the change's own transaction (in the salon app's list and by push,
 in his language, without the number), only if customers see that number, "Show my number" of before included; a refused try or a second one writes none.
-The email about the change says it too, in English as the rest of it. **`user.customersSeePhone`**, in every answer with the person in it, lets both
-apps say it before the codes go out: a refresh or a sign-in reads nothing more for
-it unless he owns a salon (about five reads by key); `GET /auth/me` reads the membership. After "lost phone" it is in that answer;
-before, nothing is said, as whoever asks isn't signed in.
+The email about the change says it too, in English as the rest of it. **`user.customersSeePhone`** in `GET /auth/me` lets both
+apps say it before the codes go out, and in the answers to the change and to "lost phone" after it. Null in a sign-in and a refresh: not looked up, a
+refresh stays six round trips. Before "lost phone" nothing is said, as whoever asks isn't signed in.
 
 **Taken back completely (V315).** He writes to us; our team takes the number off (`SalonChecksDesk.takeNumberOff`). The one customers see and the one
 that waits are deleted, "Show my number" of before doesn't bring one back, and new online bookings stop at once, also for a salon that was live
@@ -5120,7 +5119,7 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `POST /files` (`WORK_PHOTO`), `/salon/page/photos…` | new; see "Our work" (V305) | partner app: "Our work" |
 | `GET /salons/{id}`, `POST /salons/{id}/work-photos/{photoId}/reports` | `workPhotos`; new | customer app: "Our work", and "Something wrong with this photo" |
 | `/salon/public-number…` | new; see "The number customers can call" (V304) | partner app: the question in Salon details, and the card on Today while `needsAnswer`, with `bookings` and `stopsOn` |
-| `GET /auth/me` and every answer with the person | `user.customersSeePhone`: his salon shows customers this number, whatever it is changed to | both apps: said on "Change number" before the codes, and after "lost phone". Older apps ignore it |
+| `GET /auth/me`, `POST /auth/me/phone`, `POST /auth/recover/complete` | `user.customersSeePhone`: his salon shows customers this number, whatever it is changed to; null in a sign-in and a refresh | both apps: said on "Change number" before the codes, and after "lost phone". Older apps ignore it |
 | `GET /salons/{id}` | `notTakingBookings` also without a number for customers | none: today's words |
 | `GET /salons/{id}`, `GET /bookings/{id}` | `publicPhone`; the booking also `landmark` | customer app: plain text, no call button |
 | `/admin/salon-checks…` | new | admin website: "Salon checks" |

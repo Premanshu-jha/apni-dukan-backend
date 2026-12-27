@@ -1,7 +1,6 @@
 package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.ShopMemberships;
-import in.apnidukan.common.context.ShopMemberships.Membership;
 import in.apnidukan.common.context.SignInNumberSeen;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
@@ -36,12 +35,8 @@ class SignInNumberOnPage implements SignInNumberSeen {
 
     @Override
     public boolean byCustomers(UUID userId) {
-        return byCustomers(memberships.find(userId).orElse(null));
-    }
-
-    @Override
-    public boolean byCustomers(Membership his) {
-        return his != null && "OWNER".equals(his.role()) && "SALON".equals(his.shopType()) && rule.isSignInNumber(his.shopId());
+        return memberships.find(userId).filter(m -> "OWNER".equals(m.role()) && "SALON".equals(m.shopType()))
+                .filter(m -> rule.isSignInNumber(m.shopId())).isPresent();
     }
 
     @Override

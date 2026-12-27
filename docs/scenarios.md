@@ -2610,7 +2610,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 
 ## 67. The number customers see changes with the sign-in number (Pooja's P5, 27 Dec 2026)
 
-`SNS` = `SignInNumberSeenIntegrationTest`. "Told": `SALON_NUMBER_CHANGED` once, in the salon app's list and by push, and the line in the email.
+`SNS` = `SignInNumberSeenIntegrationTest`, `SSI` = `SalonScaleIntegrationTest`. "Told": `SALON_NUMBER_CHANGED` once, in the salon app's list and by push, and the line in the email.
 
 | # | Scenario | What happens | Test | Verdict |
 | --- | --- | --- | --- | --- |
@@ -2627,3 +2627,4 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 67.11 | The salon isn't approved yet | Told as well: its page will show the new one | read | OK-untested |
 | 67.12 | "Account moved" on the phones of before | As before, without the line: it is a push only, in no app's list | SNS `heChangesItHimself` | OK-tested |
 | 67.13 | After "lost phone" he only has the customer app | The salon app's list has it when he opens it; the customer app says it from `customersSeePhone` once it is built, and the email does | read | GAP until the app has it |
+| 67.14 | A sign-in or a refresh | `customersSeePhone` null: not looked up, six round trips as before. The app asks `GET /auth/me` when "Change number" opens | SNS `heChangesItHimself`, SSI `aRefreshIsSixRoundTrips` | OK-tested |

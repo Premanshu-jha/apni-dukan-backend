@@ -1072,8 +1072,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         adminSessions.record(sessionId, userId, adminCodeWindow);
         securityLog.record(SecurityLog.Kind.ADMIN_ACCESS, userId, Map.of("session", sessionId.toString()));
         teamAlerts.adminSignedIn(user);
-        JwtService.IssuedToken access = accessToken(user, sessionId, true,
-                memberships.find(userId).orElse(null));
+        JwtService.IssuedToken access = accessToken(user, sessionId, true);
         return new AdminAccess(access.token(), access.expiresAt(), user);
     }
 
@@ -1330,9 +1329,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
     private AuthTokens issueTokens(User user, String device, boolean newUser, UUID refreshId, UUID sessionId) {
         Instant now = Instant.now(clock);
         boolean adminNow = adminVerified(user, sessionId);
-        // The shop the person works in, and their role there, go into the token (looked up fresh every time)
-        ShopMemberships.Membership membership = memberships.find(user.getId()).orElse(null);
-        JwtService.IssuedToken access = accessToken(user, sessionId, adminNow, membership);
+        JwtService.IssuedToken access = accessToken(user, sessionId, adminNow);
         byte[] raw = new byte[32];
         random.nextBytes(raw);
         String refresh = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
@@ -1340,7 +1337,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         tokenStore.insert(refreshId, user.getId(), Hashing.sha256Hex(refresh), trimDevice(device), now,
                 refreshExpires, sessionId);
         return new AuthTokens(access.token(), access.expiresAt(), refresh, refreshExpires, user, newUser,
-                user.isAdmin() && !adminNow, membership);
+                user.isAdmin() && !adminNow);
     }
 
     /**
@@ -1348,8 +1345,9 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
      * is an admin now (the database's role) AND this sign-in passed the email-code step within the last
      * app.auth.admin-code-hours; otherwise the token works everywhere else (their own account, a shop they work in).
      */
-    private JwtService.IssuedToken accessToken(User user, UUID sessionId, boolean adminNow,
-                                               ShopMemberships.Membership membership) {
+    private JwtService.IssuedToken accessToken(User user, UUID sessionId, boolean adminNow) {
+        // The shop the person works in, and their role there, go into the token (looked up fresh every time)
+        ShopMemberships.Membership membership = memberships.find(user.getId()).orElse(null);
         return jwt.issue(new AuthPrincipal(user.getId(),
                         membership == null ? null : membership.shopId(),
                         membership == null ? null : membership.role(), adminNow, sessionId),

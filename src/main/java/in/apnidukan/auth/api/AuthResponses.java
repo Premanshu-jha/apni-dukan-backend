@@ -25,12 +25,13 @@ public final class AuthResponses {
      * @param policyVersion   that policy's version (the date it last changed), sent back when agreeing; null on the
      *                        admin website
      * @param customersSeePhone he owns a salon whose page shows customers this phone, whatever it is changed to: said before he
-     *                        changes it (SignInNumberSeen)
+     *                        changes it (SignInNumberSeen). Null: not looked up in this answer (sign-in, refresh, the admin
+     *                        website's step); GET /auth/me has it
      */
     public record UserResponse(UUID id, String phone, String name, String email, boolean emailVerified,
                                boolean admin, AdminRole adminRole, String language, boolean adminCodeNeeded,
-                               boolean consentNeeded, String policyVersion, boolean customersSeePhone) {
-        static UserResponse from(User u, boolean adminCodeNeeded, Consent consent, boolean customersSeePhone) {
+                               boolean consentNeeded, String policyVersion, Boolean customersSeePhone) {
+        static UserResponse from(User u, boolean adminCodeNeeded, Consent consent, Boolean customersSeePhone) {
             return new UserResponse(u.getId(), u.getPhone(), u.getName(), u.getEmail(), u.isEmailVerified(),
                     u.isAdmin(), u.getAdminRole(), u.getLanguage(), adminCodeNeeded, consent.needed(),
                     consent.version(), customersSeePhone);
@@ -48,7 +49,7 @@ public final class AuthResponses {
     public record TokenResponse(String accessToken, Instant accessExpiresAt,
                                 String refreshToken, Instant refreshExpiresAt,
                                 UserResponse user, boolean newUser) {
-        static TokenResponse from(AuthTokens t, Consent consent, boolean customersSeePhone) {
+        static TokenResponse from(AuthTokens t, Consent consent, Boolean customersSeePhone) {
             return new TokenResponse(t.accessToken(), t.accessExpiresAt(), t.refreshToken(), t.refreshExpiresAt(),
                     UserResponse.from(t.user(), t.adminCodeNeeded(), consent, customersSeePhone), t.newUser());
         }
@@ -56,9 +57,9 @@ public final class AuthResponses {
 
     /** After the admin email step: a new access token with admin access (the refresh token stays the same). */
     public record AdminAccessResponse(String accessToken, Instant accessExpiresAt, UserResponse user) {
-        static AdminAccessResponse from(AuthService.AdminAccess a, boolean customersSeePhone) {
+        static AdminAccessResponse from(AuthService.AdminAccess a) {
             return new AdminAccessResponse(a.accessToken(), a.accessExpiresAt(),
-                    UserResponse.from(a.user(), false, Consent.NONE, customersSeePhone));
+                    UserResponse.from(a.user(), false, Consent.NONE, null));
         }
     }
 }
