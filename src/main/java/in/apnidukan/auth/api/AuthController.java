@@ -30,6 +30,7 @@ import in.apnidukan.auth.service.AuthService.PhoneChangeSent;
 import in.apnidukan.auth.domain.User;
 import in.apnidukan.common.context.CurrentUser;
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.common.context.SignInNumberSeen;
 import in.apnidukan.common.error.ApiException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.context.request.RequestAttributes;
@@ -60,9 +61,12 @@ public class AuthController {
     private final ClientAddress client;
     private final PolicyConsents consents;
     private final GoogleEmail googleEmail;
+    private final SignInNumberSeen numberSeen;
 
     public AuthController(AuthService auth, EditUnlockStore editUnlocks, CurrentUserProvider currentUser,
-                          ClientAddress client, PolicyConsents consents, GoogleEmail googleEmail) {
+                          ClientAddress client, PolicyConsents consents, GoogleEmail googleEmail,
+                          SignInNumberSeen numberSeen) {
+        this.numberSeen = numberSeen;
         this.googleEmail = googleEmail;
         this.consents = consents;
         this.auth = auth;
@@ -284,7 +288,7 @@ public class AuthController {
     public AdminAccessResponse verifyAdminCode(@Valid @RequestBody AdminCode body, HttpServletRequest request) {
         CurrentUser me = currentUser.get();
         return AdminAccessResponse.from(auth.verifyAdminCode(me.userId(), me.sessionId(), body.code(),
-                client.of(request)));
+                client.of(request)), numberSeen.byCustomers(me.userId()));
     }
 
     /**
@@ -292,11 +296,12 @@ public class AuthController {
      * still needs their consent to its privacy policy.
      */
     private UserResponse userResponse(User user) {
-        return UserResponse.from(user, auth.adminCodeNeeded(user, currentUser.get().sessionId()), consent(user));
+        return UserResponse.from(user, auth.adminCodeNeeded(user, currentUser.get().sessionId()), consent(user),
+                numberSeen.byCustomers(user.getId()));
     }
 
     private TokenResponse tokens(AuthTokens t, HttpServletRequest request) {
-        return TokenResponse.from(t, consent(t.user(), request));
+        return TokenResponse.from(t, consent(t.user(), request), numberSeen.byCustomers(t.user().getId()));
     }
 
     private AuthResponses.Consent consent(User user) {

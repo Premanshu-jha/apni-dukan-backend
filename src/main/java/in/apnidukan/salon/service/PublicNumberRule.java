@@ -62,6 +62,15 @@ class PublicNumberRule {
         return of(shopId).number();
     }
 
+    /**
+     * Customers see the number the owner signs in with, and will see the next one when he changes it. Of before the rule ("Show my
+     * number") it is always that one.
+     */
+    boolean isSignInNumber(UUID shopId) {
+        Shown shown = of(shopId);
+        return shown.number() != null && (!shown.chosen() || store.settled(shopId).filter(Answer::same).isPresent());
+    }
+
     /** What it means for a salon that no number shows. */
     boolean missing(UUID shopId) {
         return switch (needed.who()) {
