@@ -535,10 +535,9 @@ class SalonBookingIntegrationTest {
         assertThat(field(blocked.body(), "code")).isEqualTo("BOOKING_BLOCKED");
         // Somebody else can still book
         assertThat(book(customer2, at("16:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
-        // Deleting the account (and signing up again) is no way round the block
+        // The account may go all the same; the pause stays on the number (BookingPausesIntegrationTest)
         Reply delete = post("/auth/me/delete-code", Map.of(), customer);
-        assertThat(delete.status()).as(delete.text()).isEqualTo(409);
-        assertThat(field(delete.body(), "code")).isEqualTo("BOOKING_BLOCKED");
+        assertThat(delete.status()).as(delete.text()).isEqualTo(202);
     }
 
     @Test

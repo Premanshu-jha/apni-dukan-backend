@@ -2734,3 +2734,20 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 71.9 | The message before the trial ends: 0, 1 or more people booked for the first time | Nothing; "1 person…"; "{n} people…", in his language | SIT `withNewCustomers…`, `anAutoPay…`, PNT | OK-tested |
 | 71.10 | Loyalty had ended with the trial, and the days are given then | It is on again, as after a return to Pro | read (22, 68) | OK-untested |
 | 71.11 | Razorpay charges on the old day although the cancel was asked | Refunded, as for every stopped AutoPay | SIT `aChargeMadeAfterTheAutoPayStop…` | OK-tested |
+
+## 72. Deleting the account while online booking is paused (27 Dec 2026; V332)
+
+`BPI` = `BookingPausesIntegrationTest`. README: "Deleting an account".
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 72.1 | Paused after 3 misses, he deletes the account | It goes; he is told before until when the number stays paused | BPI `theAccountGoes…` | OK-tested |
+| 72.2 | He signs up again with the same number, once or twice | 403 `BOOKING_BLOCKED` with the same day | BPI `theAccountGoes…` | OK-tested |
+| 72.3 | The pause ends | He can book; the mark is deleted within the hour | BPI `theAccountGoes…` | OK-tested |
+| 72.4 | Somebody reads the table | A 64-letter mark and a moment; no number, no name | BPI `theAccountGoes…` | OK-tested |
+| 72.5 | 1 or 2 misses | Nothing is kept | BPI `whoIsntPaused…` | OK-tested |
+| 72.6 | He moves the account to another number and signs up anew with the old one | The old number is paused too | BPI `movingThePausedAccount…` | OK-tested |
+| 72.7 | A miss is taken back by support after he moved | His account is free; only the old number stays paused | BPI `movingThePausedAccount…` | OK-tested |
+| 72.8 | The salon was wrong about a miss, and he deleted the account before writing to us | The number stays paused, at most 30 days: nobody can take that back by hand | - | INCONVENIENCE (known) |
+| 72.9 | He signs up with a number never used here | He can book: as for anybody new | - | N/A-v1 |
+| 72.10 | Somebody else gets the number within the 30 days | Paused for them too, until the end | - | INCONVENIENCE (known, rare) |

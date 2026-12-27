@@ -179,6 +179,12 @@ public class AuthController {
     public record EditUnlocked(java.time.Instant until, long secondsLeft) {
     }
 
+    /** Before deleting your account: {bookingPausedUntil}, the end of an online booking pause that stays on the number; null for none. */
+    @GetMapping("/me/delete")
+    public AuthService.BeforeDeleting beforeDeleting() {
+        return auth.beforeDeleting(currentUser.get().userId());
+    }
+
     /**
      * Deleting your account, step 1: a code to your own phone. 202; 409 SHOP_OWNER if you own a shop (close or
      * hand it over first).

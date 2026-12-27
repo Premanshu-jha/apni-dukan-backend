@@ -19,5 +19,10 @@ public interface AccountDeletionListener {
     default void checkCanDelete(UUID userId, Instant now) {
     }
 
+    /** A pause that stays on the person's number after the account is gone, for the screen that asks before deleting. */
+    default java.util.Optional<Instant> pauseThatStays(UUID userId, Instant now) {
+        return java.util.Optional.empty();
+    }
+
     void accountDeleted(UUID userId, Instant now);
 }

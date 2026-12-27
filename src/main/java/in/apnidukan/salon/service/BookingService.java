@@ -198,6 +198,7 @@ public class BookingService {
     private final CantFind cantFind;
     private final SalonPageStore pages;
     private final FormerPersonStore formerPersons;
+    private final BookingPauses pauses;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
     private final int readsPerMinute;
@@ -220,6 +221,7 @@ public class BookingService {
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
                           SalonRegistrations registrations, PublicNumberRule publicNumbers, OwnerNumbers ownerNumbers,
                           PriceAnswerStore priceAnswers, CantFind cantFind, SalonPageStore pages, FormerPersonStore formerPersons,
+                          BookingPauses pauses,
                           in.apnidukan.common.context.SalonLinks links,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
@@ -234,6 +236,7 @@ public class BookingService {
         this.cantFind = cantFind;
         this.pages = pages;
         this.formerPersons = formerPersons;
+        this.pauses = pauses;
         this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
@@ -1393,15 +1396,14 @@ public class BookingService {
 
     /**
      * 403 BOOKING_BLOCKED if 3 strikes fall within 60 days of each other and the latest of them was less than
-     * 30 days ago; details.until says when booking opens again. Walking in is never blocked.
+     * 30 days ago, on this account or on one deleted since that had this number (BookingPauses); details.until says when booking
+     * opens again. Walking in is never blocked.
      */
     void requireNotBlocked(UUID customerId, Instant now) {
-        blockedUntil(strikes.since(customerId, now.minus(STRIKE_WINDOW).minus(BLOCK_FOR)), now)
-                .ifPresent(until -> {
-                    throw new ApiException(HttpStatus.FORBIDDEN, "BOOKING_BLOCKED",
-                            "Online booking is paused for you after 3 missed or late-cancelled bookings. You can "
-                                    + "still walk in.", Map.of("until", until.toString()));
-                });
+        pauses.until(customerId, now).ifPresent(until -> {
+            throw new ApiException(HttpStatus.FORBIDDEN, "BOOKING_BLOCKED", "Online booking is paused for you after 3 missed or "
+                    + "late-cancelled bookings. You can still walk in.", Map.of("until", until.toString()));
+        });
     }
 
     /**

@@ -394,9 +394,15 @@ them. A barber linked by the owner needs nothing: his account is the owner's doi
 
 ### Deleting an account
 
-Refused with 409 while online booking is blocked (`BOOKING_BLOCKED`, `details.until`) or when a booking starts
-within the hour or is in progress (`BOOKING_SOON`): deleting and signing up again with the same phone must not be a
-way round a block or a late-cancel strike.
+Refused with 409 when a booking starts within the hour or is in progress (`BOOKING_SOON`): deleting and signing up again with the same
+phone must not be a way round a late-cancel strike.
+
+**While online booking is paused (V332)** the account may go too (before: 409 `BOOKING_BLOCKED` until the pause ended). The pause stays on the number until it
+ends, at most 30 days (`BookingPauses`, `booking_paused_numbers`): a new account with that number gets 403 `BOOKING_BLOCKED` until then, also after
+deleting again. What is kept is a keyed hash (HMAC-SHA256 under `PRIVACY_VAULT_KEY`, `PrivacyVault.mark`) and the end: no number, no account, no reason; it
+is deleted within an hour of the end. Whoever holds both the database and that key could test numbers against it. A paused account that moves to another
+number leaves the pause on the old one as well. `GET /auth/me/delete` says before deleting until when it stays. Strikes that didn't lead to
+a pause go with the account, as before. A new vault key ends these pauses early.
 
 One account works across every part of the app (kirana, salon, ...), so deleting it never deletes rows other
 records point at. Instead, in one transaction: each module closes what is still open for the person
