@@ -2313,7 +2313,7 @@ class SubscriptionIntegrationTest {
         CLOCK.advance(Duration.ofMinutes(1));
         assertThat(give(NO_CUSTOMER, boss).status()).isEqualTo(200);
         Reply list = get("/me/notifications?app=partner", owner);
-        List<?> types = ((List<?>) list.body().get("items")).stream().map(i -> ((Map<?, ?>) i).get("type")).toList();
+        List<String> types = ((List<?>) list.body().get("items")).stream().map(i -> String.valueOf(((Map<?, ?>) i).get("type"))).toList();
         assertThat(types).as(list.text()).startsWith("SUBSCRIPTION_FREE_DAYS", "SUBSCRIPTION_ENDING");
         assertThat(list.body()).containsEntry("unread", types.size());
         assertThat(get("/me/notifications?app=customer", owner).text()).doesNotContain("SUBSCRIPTION_");
