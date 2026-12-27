@@ -670,7 +670,7 @@ public class NotificationSendJob {
 
     /** Messages to the salon's people (the partner app's types), not to customers. */
     static boolean isStaffMessage(NotificationJob job) {
-        return Audience.PARTNER.typeGroups().contains(job.type().split("_", 2)[0]);
+        return Audience.PARTNER.shows(job.type());
     }
 
     private static String personKey(NotificationJob job) {

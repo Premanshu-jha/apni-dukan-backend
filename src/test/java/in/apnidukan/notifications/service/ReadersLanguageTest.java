@@ -53,6 +53,15 @@ class ReadersLanguageTest {
     }
 
     @Test
+    void aTypeInNoAppsListIsRefusedWhenStrict() {
+        Notice lost = new Notice(READER, "REFUND_SENT", null, Instant.now(), "Refunded", "Your money is on its way.", null, Map.of());
+        NotificationService strict = service(true);
+        assertThatThrownBy(() -> strict.queue(lost)).isInstanceOf(IllegalStateException.class).hasMessageContaining("REFUND_SENT");
+        assertThatThrownBy(() -> strict.queueAll(List.of(lost))).isInstanceOf(IllegalStateException.class).hasMessageContaining("REFUND_SENT");
+        assertThatThrownBy(() -> strict.queueTo(lost, List.of())).isInstanceOf(IllegalStateException.class).hasMessageContaining("REFUND_SENT");
+    }
+
+    @Test
     void theEnglishIsCheckedAgainstTheTextsOnlyWhenStrict() {
         Notice differs = notice("Not what en.properties says", "Nor this.", Map.of("salon", "S"));
         // Production: no check, the message goes as it is

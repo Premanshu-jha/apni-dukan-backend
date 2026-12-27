@@ -124,7 +124,7 @@ public class ShopOrderService {
         flow.moveStock(accepted, orders.lines(List.of(p.id())).getOrDefault(p.id(), List.of()), false, now, userId);
         if ("OWN".equals(p.role())) {
             orders.saveOrder(h.order().with("ACCEPTED", now));
-            flow.tellCustomer(h.order(), "KIRANA_ORDER_ACCEPTED", now, "Order #" + h.order().orderNo() + " accepted",
+            flow.tellCustomer(h.order(), "CUSTOMERKIRANA_ACCEPTED", now, "Order #" + h.order().orderNo() + " accepted",
                     "The shop is packing it.");
         }
         return views(List.of(orders.part(p.id()).orElseThrow())).get(0);
@@ -189,7 +189,7 @@ public class ShopOrderService {
                 p.version() + 1, now);
         orders.savePart(less, null);
         flow.refund(h.checkout(), h.order(), off, "MISSING", now);
-        flow.tellCustomer(h.order(), "KIRANA_ORDER_CHANGED", now, "Order #" + h.order().orderNo()
+        flow.tellCustomer(h.order(), "CUSTOMERKIRANA_CHANGED", now, "Order #" + h.order().orderNo()
                 + ": some items aren't available", "₹" + KhataService.rupeesOf(off) + " is refunded.");
         List<Part> after = orders.lockPartsOf(h.order().id());
         boolean nothingLeft = after.stream().filter(Part::live).allMatch(x -> x.itemsPaise() == 0);
@@ -289,7 +289,7 @@ public class ShopOrderService {
                     + " hasn't handed over its items yet.", Map.of("partId", waiting.get().id()));
         }
         orders.saveOrder(h.order().with("OUT_FOR_DELIVERY", now));
-        flow.tellCustomer(h.order(), "KIRANA_ORDER_OUT", now, "Order #" + h.order().orderNo() + " is on its way",
+        flow.tellCustomer(h.order(), "CUSTOMERKIRANA_OUT", now, "Order #" + h.order().orderNo() + " is on its way",
                 "Give your code " + h.order().deliveryOtp() + " when it arrives.");
         return views(List.of(orders.part(partId).orElseThrow())).get(0);
     }
@@ -332,7 +332,7 @@ public class ShopOrderService {
             }
             orders.saveOrder(o.with("DELIVERED", now));
             flow.earn(o, h.parts(), KiranaChecks.today(now), now);
-            flow.tellCustomer(o, "KIRANA_ORDER_DELIVERED", now, "Order #" + o.orderNo() + " delivered",
+            flow.tellCustomer(o, "CUSTOMERKIRANA_DELIVERED", now, "Order #" + o.orderNo() + " delivered",
                     "How was it? Rate the shop.");
         });
         if (refusal[0] != null) {
