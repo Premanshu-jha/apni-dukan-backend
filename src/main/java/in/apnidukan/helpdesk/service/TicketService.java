@@ -2558,7 +2558,9 @@ public class TicketService {
             Language language = emailLanguage(t);
             String emailed = sent.isEmpty() ? text : (text.isBlank() ? "" : text + "\n\n")
                     + TicketEmails.filesNote(sent.size(), language);
-            store.queueEmail(t.id(), to, TicketEmails.replySubject(t, language), TicketEmails.replyBody(t,
+            // "Tell me when one opens", told now: its title was her own first line and is gone (TicketStore.erasePlaces), so not in this either
+            Ticket titled = resolve && t.tellMe() ? store.find(t.id()).orElse(t) : t;
+            store.queueEmail(t.id(), to, TicketEmails.replySubject(titled, language), TicketEmails.replyBody(t,
                     requesterName(t), emailed, resolve, me == null ? null : me.name(), lastIncoming(t), language),
                     now);
         }

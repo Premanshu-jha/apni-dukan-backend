@@ -838,6 +838,56 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void onceToldOnlyTheAppsOwnSentenceIsKeptWhereverSheWroteTheRest() {
+        jdbc.update("UPDATE users SET email = 'ravi@test.in', email_verified_at = now() WHERE id = ?", ravi);
+        String sentence = "Please tell me when a salon opens near me.";
+        String hindi = "मेरे पास कोई सैलून खुले तो कृपया मुझे बताएँ।";
+        Map<String, String> kept = new java.util.LinkedHashMap<>();
+        kept.put(sentence + "\nLocation: 17.512, 78.533\nMy area: Yapral, flat 402", sentence);   // below, where the cursor stands
+        kept.put("I live in Yapral, flat 402\n\n" + sentence + "\nLocation: 17.512, 78.533", sentence);
+        kept.put(sentence + "\n\nYapral, flat 402", sentence);   // an empty line, no coordinates
+        kept.put(hindi + "\nYapral, flat 402", hindi);
+        kept.put("Flat 402, Yapral: any salon soon?", "-");   // all her own
+        kept.forEach((wrote, stays) -> {
+            String request = ticket(tellMe(ravi, wrote));
+            Reply more = call(HttpMethod.POST, "/helpdesk/tickets/" + request + "/messages", Map.of("message", "It is flat 402"), token(ravi));
+            assertThat(more.status()).as(more.text()).isLessThan(300);
+            UUID photo = UUID.randomUUID();
+            jdbc.update("INSERT INTO ticket_message_files (file_id, message_id, ticket_id, position, content_type, size_bytes) SELECT ?, id, ticket_id, 0, "
+                    + "'image/jpeg', 10 FROM ticket_messages WHERE ticket_id = ? AND direction = 'IN' ORDER BY seq LIMIT 1", photo, UUID.fromString(request));
+            answer(request, "We'll write to you here.", false);
+            assertThat(count("ticket_messages WHERE ticket_id = '" + request + "' AND body LIKE '%402%'")).as("not told yet").isEqualTo(2);
+            fileRetention.runOnce();
+            assertThat(count("ticket_message_files WHERE file_id = '" + photo + "' AND removed_at IS NULL")).isEqualTo(1);
+            answer(request, "Good news: New Look is now on Clozest.", true);
+            assertThat(jdbc.queryForList("SELECT body FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", String.class, UUID.fromString(request)))
+                    .as(wrote).containsExactly(stays, "-", "We'll write to you here.", "Good news: New Look is now on Clozest.");
+            assertThat(jdbc.queryForObject("SELECT subject FROM tickets WHERE id = ?", String.class, UUID.fromString(request))).isEqualTo(
+                    wrote.startsWith("I live") || stays.equals("-") ? "-" : stays);
+            assertThat(count("ticket_emails WHERE ticket_id = '" + request + "'")).isPositive();
+            assertThat(count("ticket_emails WHERE ticket_id = '" + request + "' AND (body || subject LIKE '%402%' OR body || subject LIKE '%Yapral%')"))
+                    .as("our emails repeat her: " + wrote).isZero();
+            fileRetention.runOnce();
+            assertThat(count("ticket_message_files WHERE file_id = '" + photo + "' AND removed_at IS NULL")).isZero();
+        });
+    }
+
+    @Autowired in.apnidukan.helpdesk.service.TicketFileRetentionJob fileRetention;
+    @Autowired in.apnidukan.helpdesk.repo.TicketStore ticketStore;
+
+    @Test
+    void whatWaitsOnlyForASalonIsNoWorkForAnybody() {
+        String waiting = ticket(ready(ravi, ASK));
+        String asked = ticket(tellMe(ravi, "Location: Kharadi"));
+        UUID holder = jdbc.queryForObject("SELECT assignee_id FROM tickets WHERE id = ?", UUID.class, UUID.fromString(waiting));
+        List<UUID> team = holder == null ? List.of(boss) : List.of(boss, holder);
+        assertThat(ticketStore.waitingFor(team, true)).extracting(w -> w.id().toString()).contains(asked).doesNotContain(waiting);
+        if (holder != null) {
+            assertThat(ticketStore.workCounts(team).get(holder)).isEqualTo(ticketStore.openCounts(team).get(holder) - 1);
+        }
+    }
+
+    @Test
     void whoDeletesTheAccountIsOffTheListWithEveryWordAndThePlaceIsInNoCopy() {
         jdbc.update("UPDATE users SET email = 'ravi@test.in', email_verified_at = now() WHERE id = ?", ravi);
         String waiting = ticket(ready(ravi, ASK));
