@@ -17,7 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * A card with something of the owner's own on it (picture, words or link) that customers say isn't right to show hides by
+ * A card with something of the owner's own on it (picture or words) that customers say isn't right to show hides by
  * itself until our team has looked: after three different customers in 30 days, or when one said so of his own picture and
  * nobody looked for an hour. Whose word counts for that is in CardHideStore; our team is told of every one at once. Asked
  * every minute, by one server (CardReports), so reports that come together can't miss each other. The salon's and the owner's rows are held, as in a save and in our team's calls.

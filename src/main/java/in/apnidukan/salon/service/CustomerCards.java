@@ -47,7 +47,6 @@ public class CustomerCards {
 
     private final OwnCardReads reads;
     private final CardSendStore sends;
-    private final SalonOwnCards cards;
     private final SupportReports support;
     private final Notifications notifications;
     private final AppointmentStore appointments;
@@ -55,12 +54,11 @@ public class CustomerCards {
     private final RateLimiter limits;
     private final Clock clock;
 
-    public CustomerCards(OwnCardReads reads, CardSendStore sends, SalonOwnCards cards, SupportReports support,
+    public CustomerCards(OwnCardReads reads, CardSendStore sends, SupportReports support,
                          Notifications notifications,
                          AppointmentStore appointments, BookingService bookings, RateLimiter limits, Clock clock) {
         this.reads = reads;
         this.sends = sends;
-        this.cards = cards;
         this.support = support;
         this.notifications = notifications;
         this.appointments = appointments;
@@ -69,15 +67,14 @@ public class CustomerCards {
         this.clock = clock;
     }
 
-    /** The card as it may be seen now, with its link and the salon's number. 404 CARD_NOT_FOUND. */
+    /** The card as it may be seen now, full screen. 404 CARD_NOT_FOUND. */
     @Transactional(readOnly = true)
     public OpenedCard open(UUID userId, UUID id) {
         bookings.requireReadsLeft(userId);
         View v = find(userId, id);
         MessageCard p = reads.picture(v);
         return new OpenedCard(v.id(), v.kind(), p.available(), p.design(), p.line(), p.words(), p.services(),
-                p.photoUrl(), p.madeWithAi(), p.salon(), v.available() ? v.link() : null,
-                v.available() && v.phoneOf() != null ? cards.phoneOf(v.phoneOf()) : null, v.reported());
+                p.photoUrl(), p.madeWithAi(), p.salon(), null, null, v.reported());
     }
 
     /** What they did with their cards; each step counts once, whoever sends it how often. 429 TOO_MANY_REQUESTS. */
@@ -119,16 +116,16 @@ public class CustomerCards {
     }
 
     /** A second tap, or the same sent again: one message. */
-    static boolean twice(Optional<CardSendStore.Told> before, Report in, Instant now) {
+    private static boolean twice(Optional<CardSendStore.Told> before, Report in, Instant now) {
         return before.filter(t -> t.lastReason().equals(in.reason().name()) && t.at().isAfter(now.minus(SECOND_TAP))).isPresent();
     }
 
     /**
-     * Writes it into their chat with support; the caller holds the person's lock and keeps the report. An ad's report comes
-     * here too (SalonAds). 429 TOO_MANY_REPORTS past {@link #REPORTS_A_DAY} of both.
+     * Writes it into their chat with support; the caller holds the person's lock and keeps the report.
+     * 429 TOO_MANY_REPORTS past {@link #REPORTS_A_DAY}.
      * @param id the report's own: the same twice is one message
      */
-    void tell(UUID userId, UUID id, String about, Report in, Instant now) {
+    private void tell(UUID userId, UUID id, String about, Report in, Instant now) {
         if (sends.reportsSince(userId, now.minus(Duration.ofDays(1))) >= REPORTS_A_DAY) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REPORTS",
                     "You've told us about many cards today. We'll look at those first.").retryAfter(3600);
@@ -139,7 +136,7 @@ public class CustomerCards {
     /** In English, as our team reads it, and then the customer's own words. */
     private static String text(String about, Report in) {
         String what = switch (in.reason()) {
-            case NOT_RIGHT -> "This picture, video or page isn't right to show.";
+            case NOT_RIGHT -> "This card isn't right to show.";
             case NOT_AS_SHOWN -> "The price or the salon isn't as shown.";
             case SOMETHING_ELSE -> "Something else.";
         };
@@ -154,7 +151,7 @@ public class CustomerCards {
     }
 
     /** While Redis doesn't answer they are let through: a count sent again changes nothing. */
-    void requireCountsLeft(UUID userId) {
+    private void requireCountsLeft(UUID userId) {
         String key = "card-seen:" + userId;
         try {
             if (!limits.tryHit(key, COUNTS_PER_MINUTE, Duration.ofMinutes(1))) {

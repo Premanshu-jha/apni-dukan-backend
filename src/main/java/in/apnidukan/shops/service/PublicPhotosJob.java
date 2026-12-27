@@ -25,7 +25,8 @@ import java.util.UUID;
  * change to its status or photos (the database's triggers write it down, V288): approved photos are copied; replaced ones,
  * and all of a salon suspended or closed, are deleted. Photos are copied one after another, on one server at a time and
  * outside any transaction, so the job never holds up a booking or an approval. A salon that fails is tried again after 1,
- * 2, 4 ... minutes, at most 6 hours, for good. Does nothing until the public store is set up; the salons then wait.
+ * 2, 4 ... minutes, at most 6 hours, for good. Does nothing until the public store is set up; the salons then wait. Every hour, and soon
+ * after a start, it also looks for work photos whose copies an older server took away while it ran.
  */
 @Component
 public class PublicPhotosJob {
@@ -59,6 +60,22 @@ public class PublicPhotosJob {
         if (enabled && files.on()) {
             leases.runExclusively(JOB, MAX_RUN, this::runOnce);
         }
+    }
+
+    @Scheduled(fixedDelay = 3_600_000, initialDelay = 40_000)
+    public void lookForMissing() {
+        if (enabled && files.on()) {
+            leases.runExclusively(JOB + "-missing", Duration.ofMinutes(10), this::queueMissing);
+        }
+    }
+
+    /** Called by tests too. */
+    public int queueMissing() {
+        int salons = store.missingWorkPhotos();
+        if (salons > 0) {
+            log.info("Public photos: {} salons have work photos without a copy, looked at again", salons);
+        }
+        return salons;
     }
 
     /** One round; returns how many salons are as they should be now. Called by tests too. */

@@ -34,9 +34,25 @@ public interface SupportVisits {
      * @param salonPhone the salon owner's phone: only in {@link #findForTeam}, else null
      * @param cancelReasonCode a missed booking the salon took back: NO_SHOW_UNDONE, or CAME_LATE (she came late and was added
      *                   as a walk-in); null for anything else
+     * @param cantFind  what became of "I can't find the salon", for our team only ({@link #findForTeam}); null: a walk-in, or too early for it
      */
     record Visit(UUID bookingId, String bookingNo, UUID salonId, String salonName, Instant startsAt, String status,
                  String barberName, Instant bookedAt, Instant startedAt, Instant finishedAt, String salonPhone,
-                 String cancelReasonCode) {
+                 String cancelReasonCode, NotFound cantFind) {
+    }
+
+    /**
+     * "I can't find the salon" for this visit, and whether it counts against the customer now.
+     * @param sentAt         null: it wasn't sent
+     * @param seenAt         when the salon had it on a screen
+     * @param answer         COMING_OUT or WILL_CALL; null: none
+     * @param answeredBy     a name; may be null
+     * @param nobodyAnswered it was sent, and nobody answered within 3 minutes
+     * @param counted        a strike stands for this booking
+     * @param tappedFor      the booking's time when they sent it; null: they didn't. Another one than now: they moved it since
+     * @param movedAt        when they moved it to a later time from there; null: they didn't
+     */
+    record NotFound(Instant sentAt, Instant seenAt, String answer, Instant answeredAt, String answeredBy, boolean nobodyAnswered,
+                    boolean counted, Instant tappedFor, Instant movedAt) {
     }
 }

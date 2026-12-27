@@ -4,10 +4,8 @@ package in.apnidukan.salon.domain;
 public enum CardKind {
     /** With the come-back reminder. */
     NEXT_VISIT(SalonPlan.GROW),
-    /** With the birthday wish: never with a link or a phone number. */
-    BIRTHDAY(SalonPlan.GROW),
-    /** Its ad for people near it who haven't booked it: with no message, shown in turn with other salons' (SalonAds). */
-    NEW_PEOPLE(SalonPlan.PRO);
+    /** With the birthday wish: never with a phone number. */
+    BIRTHDAY(SalonPlan.GROW);
 
     private final SalonPlan from;
 

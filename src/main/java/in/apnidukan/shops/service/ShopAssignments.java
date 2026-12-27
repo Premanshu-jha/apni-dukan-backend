@@ -243,6 +243,7 @@ public class ShopAssignments implements FieldAssignments {
      * 404 (as for any business they may not see) unless this admin may see this business: a super admin sees every
      * one, a field agent only those assigned to them. Returns their role.
      */
+    @Override
     @Transactional(readOnly = true)
     public TeamRole requireCanSee(UUID adminId, UUID shopId) {
         TeamRole role = users.teamRole(adminId);

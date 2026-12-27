@@ -70,7 +70,7 @@ class SalonWebPageTest {
                 "https://maps", List.of(new WebService(HAIRCUT, "Haircut", null, 30, 20000, false, null),
                 new WebService(SHAVE, "Shave", null, 15, 8000, false, null)), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(),
                 null, null, null, 1001, null, 0, null, null, null, List.of(), List.of(), List.of(),
-                LocalDate.of(2026, 12, 16), LocalDate.of(2027, 1, 15), false), changesAt)));
+                LocalDate.of(2026, 12, 16), LocalDate.of(2027, 1, 15), false, null), changesAt)));
     }
 
     private WebPage page(String day, String service) {
@@ -329,7 +329,7 @@ class SalonWebPageTest {
                     new WebRating(null, 0, false), new WebHours(null, null, null, false), true, null, "https://maps",
                     List.of(), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(), null, null, null, 1001,
                     null, 0, null, null, null, List.of(), List.of(), List.of(), LocalDate.of(2026, 12, 16),
-                    LocalDate.of(2027, 1, 15), false), NOW.plusSeconds(900)));
+                    LocalDate.of(2027, 1, 15), false, null), NOW.plusSeconds(900)));
         });
         ExecutorService many = Executors.newFixedThreadPool(50);
         try {

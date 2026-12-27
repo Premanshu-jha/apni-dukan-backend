@@ -190,6 +190,12 @@ public class TicketAdminController {
         return tickets.acknowledged(me(), id);
     }
 
+    /** Nobody may see this file any more, nor can it be deleted. 404 when it isn't in this ticket, 409 FILE_REMOVED. */
+    @PostMapping("/{id}/files/{fileId}/lock")
+    public Detail lockFile(@PathVariable UUID id, @PathVariable UUID fileId) {
+        return tickets.lockFile(me(), id, fileId);
+    }
+
     @GetMapping("/{id}")
     public Detail get(@PathVariable UUID id) {
         return tickets.get(me(), id);

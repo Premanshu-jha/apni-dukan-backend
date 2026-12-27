@@ -4,7 +4,7 @@ package in.apnidukan.salon.domain;
 public enum CardOffReason {
     PICTURE,
     WORDS,
-    /** The page behind the link. */
+    /** The page behind its link: cards have had none since V308, so only earlier ones say it. */
     LINK,
     /** Against our rules for cards in another way. */
     RULES

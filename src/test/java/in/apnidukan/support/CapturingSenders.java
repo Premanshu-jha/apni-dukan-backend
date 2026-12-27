@@ -29,6 +29,9 @@ public class CapturingSenders {
      */
     public static final java.util.List<Email> ALERTS = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+    /** Who got an email marked as an automatic reply, one entry each. */
+    public static final java.util.List<String> AUTOMATIC_TO = new java.util.concurrent.CopyOnWriteArrayList<>();
+
     /** One email as sent. */
     public record Email(String to, String subject, String body) {
     }
@@ -74,17 +77,28 @@ public class CapturingSenders {
     @Bean
     @Primary
     EmailSender capturingEmail() {
-        return (to, subject, body) -> {
-            if (emailDown) {
-                throw new in.apnidukan.common.error.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
-                        "EMAIL_FAILED", "We couldn't send the email. Please try again in a minute.");
+        return new EmailSender() {
+            @Override
+            public void send(Email email) {
+                send(email.to(), email.subject(), email.body());
+                if (email.automatic()) {
+                    AUTOMATIC_TO.add(email.to());
+                }
             }
-            if (subject.startsWith(in.apnidukan.common.notify.SecurityAlerts.SUBJECT_START)) {
-                ALERTS.add(new Email(to, subject, body));
-                return;
+
+            @Override
+            public void send(String to, String subject, String body) {
+                if (emailDown) {
+                    throw new in.apnidukan.common.error.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                            "EMAIL_FAILED", "We couldn't send the email. Please try again in a minute.");
+                }
+                if (subject.startsWith(in.apnidukan.common.notify.SecurityAlerts.SUBJECT_START)) {
+                    ALERTS.add(new CapturingSenders.Email(to, subject, body));
+                    return;
+                }
+                LAST_EMAIL.put(to, body);
+                EMAILS_SENT.merge(to, 1, Integer::sum);
             }
-            LAST_EMAIL.put(to, body);
-            EMAILS_SENT.merge(to, 1, Integer::sum);
         };
     }
 

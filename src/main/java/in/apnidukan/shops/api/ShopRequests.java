@@ -115,7 +115,7 @@ public final class ShopRequests {
     /**
      * Set the owner's photo, the shop's photo and a salon's inside photos: ids of earlier uploads to POST /files (purpose
      * OWNER_PHOTO, and SHOP_PHOTO for the rest). Leave one out to keep it.
-     * @param insidePhotoFileIds all of them, in order, at most 6
+     * @param insidePhotoFileIds all of them, in order, at most PhotoKind.INSIDE_MAX, or as many as the salon has
      * @param fromCamera which of these the app took with its own camera (what it says; nothing depends on it)
      * @param version the version you last read (GET /shops/me); if someone saved in between you get 409 SHOP_CHANGED
      */

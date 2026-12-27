@@ -38,9 +38,9 @@ public class AccountProfileFacts implements ProfileFacts {
             lines.add("Deleted their account");
             return new Section(10, "Account", lines);
         }
-        lines.add("Name: " + (u.getName() == null || u.getName().isBlank() ? "not given yet" : u.getName()));
+        lines.add("Name: " + (u.getName() == null || u.getName().isBlank() ? "not given yet" : ProfileFacts.typed(u.getName())));
         lines.add("Phone: " + u.getPhone());
-        lines.add("Email: " + (u.getEmail() == null ? "none" : u.getEmail()
+        lines.add("Email: " + (u.getEmail() == null ? "none" : ProfileFacts.typed(u.getEmail())
                 + (u.isEmailVerified() ? " (verified)" : " (not verified)")));
         lines.add("Using the app since " + DAY.format(u.getCreatedAt()));
         if (u.isAdmin()) {

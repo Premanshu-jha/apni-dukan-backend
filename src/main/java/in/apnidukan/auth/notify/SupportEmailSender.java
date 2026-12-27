@@ -27,7 +27,7 @@ public class SupportEmailSender implements SupportEmails {
     }
 
     @Override
-    public void send(String emailId, String to, String subject, String body, String logAs) {
-        email.send(new EmailSender.Email(to, subject, body, from, replyTo, logAs, emailId));
+    public void send(String emailId, String to, String subject, String body, String logAs, boolean automatic) {
+        email.send(new EmailSender.Email(to, subject, body, from, replyTo, logAs, emailId, automatic));
     }
 }

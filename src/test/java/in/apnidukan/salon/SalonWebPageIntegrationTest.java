@@ -183,9 +183,9 @@ class SalonWebPageIntegrationTest {
         assertThat(keys(page)).containsExactlyInAnyOrder("id", "name", "area", "city", "category", "rating", "hours",
                 "takingBookings", "pausedUntil", "mapLink", "services", "registration", "frontPhotoUrl",
                 "insidePhotoUrls", "previewPhotoUrl", "card", "link", "shopNumber", "day", "keepSeconds", "address", "level",
-                "brand", "praise", "week", "holidays", "today", "bookableUntil", "timesBusy");
+                "brand", "praise", "week", "holidays", "today", "bookableUntil", "timesBusy", "profile");
         assertThat(field(page, "timesBusy")).isEqualTo(false);
-        for (String later : List.of("address", "level", "brand", "praise", "holidays")) {
+        for (String later : List.of("address", "level", "brand", "praise", "holidays", "profile")) {
             assertThat(field(page, later)).as(later + ": its owner hasn't agreed to that").isNull();
         }
         assertThat(field(page, "card")).isNull();
@@ -291,7 +291,7 @@ class SalonWebPageIntegrationTest {
     void theCardForTheNextVisitIsThereOnlyWhileItGoesOut() {
         plan("GROW");
         assertThat(field(ok(page("")), "card")).isNull();
-        Map<String, Object> chair = map("design", 2, "line", "CHAIR", "showPhone", true, "link", "@newlook");
+        Map<String, Object> chair = map("design", 2, "line", "CHAIR", "showPhone", true);
         ok(put("/salon/cards/BIRTHDAY", Map.of("design", 6, "line", "WARM"), owner));
         assertThat(field(ok(page("")), "card")).as("a wish is hers alone").isNull();
         ok(put("/salon/cards/NEXT_VISIT", chair, owner));
@@ -299,8 +299,7 @@ class SalonWebPageIntegrationTest {
         Object page = ok(page(""));
         assertThat(field(page, "card")).isEqualTo(map("design", 2, "line", "CHAIR", "words", null, "services", List.of(),
                 "photoUrl", null, "madeWithAi", false));
-        assertThat(field(page, "link")).isEqualTo(Map.of("site", "INSTAGRAM", "page", "PAGE", "url",
-                "https://www.instagram.com/newlook/"));
+        assertThat(field(page, "link")).isNull();
         assertThat(field(page, "keepSeconds")).isEqualTo(300);
         assertThat(page("").text()).as("his number isn't on the web").doesNotContain(jdbc.queryForObject(
                 "SELECT phone FROM users WHERE id = ?", String.class, owner));
@@ -330,18 +329,17 @@ class SalonWebPageIntegrationTest {
         UUID card = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT'", UUID.class);
         String token = jwt.issue(new AuthPrincipal(support, null, null, true), sessions.currentGeneration(support)).token();
         int off = http.post().uri("/admin/salon-cards/" + card + "/take-off").headers(h -> h.setBearerAuth(token))
-                .contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "LINK"))
+                .contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "RULES"))
                 .exchange((rq, res) -> res.getStatusCode().value());
         assertThat(off).isEqualTo(200);
         shows(null);
     }
 
-    /** The design of the card on the page, half a minute after the last look; its link comes and goes with it. */
+    /** The design of the card on the page, half a minute after the last look. */
     private void shows(Integer design) {
         Object page = ok(page(""));
         Object card = field(page, "card");
         assertThat(card == null ? null : field(card, "design")).isEqualTo(design);
-        assertThat(field(page, "link") == null).isEqualTo(design == null);
     }
 
     private void plan(String plan) {

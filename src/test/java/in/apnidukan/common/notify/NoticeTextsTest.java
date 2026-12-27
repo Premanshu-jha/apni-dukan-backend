@@ -50,6 +50,19 @@ class NoticeTextsTest {
         }
     }
 
+    /** The same words without the sentence about bookings, for a salon that takes none. */
+    @Test
+    void aPhotoTakenOffSaysNothingOfBookingsToASalonThatTakesNone() {
+        for (Language l : Language.values()) {
+            String open = NoticeTexts.template(l, "SALON_PHOTO_TAKEN_OFF.body").orElseThrow();
+            String only = NoticeTexts.template(l, "SALON_PHOTO_TAKEN_OFF_ONLY.body").orElseThrow();
+            assertThat(open).as(l.code()).startsWith(only + " ");
+            assertThat(only).as(l.code() + ": one whole sentence").containsPattern("[.।]$").doesNotContainPattern("[.।].");
+            assertThat(NoticeTexts.template(l, "SALON_PHOTO_TAKEN_OFF_ONLY.title")).as(l.code())
+                    .isEqualTo(NoticeTexts.template(l, "SALON_PHOTO_TAKEN_OFF.title"));
+        }
+    }
+
     @Test
     void englishSaysWhatTheCodeAlwaysSaid() {
         Instant t = Instant.parse("2026-11-20T12:30:00Z");

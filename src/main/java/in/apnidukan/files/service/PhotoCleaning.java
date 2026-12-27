@@ -38,6 +38,15 @@ class PhotoCleaning {
     }
 
     byte[] clean(byte[] original) {
+        return inTurn(() -> PhotoCleaner.clean(original));
+    }
+
+    /** The small copy of a cleaned photo, in the same turns. */
+    byte[] small(byte[] cleaned) {
+        return inTurn(() -> PhotoCleaner.small(cleaned));
+    }
+
+    private byte[] inTurn(java.util.function.Supplier<byte[]> work) {
         boolean got;
         try {
             got = turns.tryAcquire(maxWait.toMillis(), TimeUnit.MILLISECONDS);
@@ -50,7 +59,7 @@ class PhotoCleaning {
                     "Lots of photos are being sent right now. Try again in a minute.").retryAfter(60);
         }
         try {
-            return PhotoCleaner.clean(original);
+            return work.get();
         } finally {
             turns.release();
         }

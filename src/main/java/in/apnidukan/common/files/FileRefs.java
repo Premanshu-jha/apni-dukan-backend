@@ -15,10 +15,33 @@ public interface FileRefs {
     boolean saysMadeWithAi(UUID fileId);
 
     /**
-     * Locks a card's own picture away, or ends that: while it is locked nobody gets a link to it, whoever asks, and no
-     * closing, hand-over or clean-up deletes it. A link given before works until it runs out (30 minutes at most).
+     * Locks a picture away, or ends that: while it is locked nobody gets a link to it, whoever asks, and no
+     * closing, hand-over or clean-up deletes it. A link given before is dead within about half a minute: its bytes move to another key
+     * (LockedFileMover).
      */
     void lockAway(UUID fileId, boolean locked);
+
+    /**
+     * The same until then, for a picture that was up and that we took off ({@link in.apnidukan.common.privacy.Retention#EVIDENCE}). Kept
+     * already: the later time counts. One that is locked away stays so.
+     */
+    void keepAway(UUID fileId, java.time.Instant until);
+
+    /** Our team was wrong: a kept one is as any other again. Nothing for one that is locked away. */
+    void useAgain(UUID fileId);
+
+    /** @param until it is kept out of use until then; null: locked away */
+    record Away(java.time.Instant until) {
+        public boolean lockedAway() {
+            return until == null;
+        }
+    }
+
+    /** Those of these files that nobody gets a link to. Read from the database now, not from what this transaction read before. */
+    java.util.Map<UUID, Away> away(java.util.Collection<UUID> fileIds);
+
+    /** The time of a kept one is over: its row goes, and its bytes with the next round. False: it isn't, or it is locked away. */
+    boolean erase(UUID fileId, java.time.Instant now);
 
     /** The same for the bytes of one whose file is gone already: never deleted, or (false) a year from now as others are. */
     void holdBytes(String storageKey, boolean held);
@@ -29,11 +52,24 @@ public interface FileRefs {
     /** Several files by id, in one read; unknown ones are left out. */
     java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds);
 
-    /** A link that opens the file for at least 15 more minutes (signed R2 URL; FileRefService); a card's own picture 30 at most. */
+    /**
+     * A link that opens the file for at least 15 more minutes (signed R2 URL; FileRefService); a card's own picture 30 at most. Null for one
+     * that is locked or kept out of use.
+     */
     String link(UUID fileId);
 
     /** Links for many files with one database read (lists of shops); files that no longer exist are left out. */
     java.util.Map<UUID, String> links(java.util.Collection<UUID> fileIds);
+
+    /**
+     * For pictures our team opens: no browser may keep what comes under these links (Cache-Control: no-store, asked of storage in the link itself),
+     * and they work 10 to 15 minutes. The same for 5 minutes, so a page read again doesn't load them anew. Unknown and locked ones are left out.
+     * @param download saved under its name, never shown
+     */
+    java.util.Map<UUID, String> teamLinks(java.util.Collection<UUID> fileIds, boolean download);
+
+    /** As {@link #links}, to the small copies (640 px wide) of those photos that have one; the others are left out. */
+    java.util.Map<UUID, String> smallLinks(java.util.Collection<UUID> fileIds);
 
     /**
      * As {@link #links}, but each downloaded under its file name (Content-Disposition: attachment), never opened in
@@ -76,6 +112,12 @@ public interface FileRefs {
     void release(UUID fileId);
 
     /**
+     * As {@link #release}, but its bytes go from {@code dueAt} on, not a year later: a picture that was refused or taken off, which nobody
+     * may keep for long. Nothing for one that is locked away.
+     */
+    void releaseUntil(UUID fileId, java.time.Instant dueAt);
+
+    /**
      * As {@link #release}, and says where the bytes are kept until then (the storage key), for the locked copy of
      * whoever the file was about; empty if there was no such file.
      */
@@ -85,19 +127,21 @@ public interface FileRefs {
      * A closed shop's photos (shop, owner, barbers, its card), video and registration documents, every one it ever uploaded,
      * retired as {@link #retire} does; returns their storage keys. Nothing may still point at them (the shop's and
      * the barbers' columns are cleared first). Other files (a kirana's bills) stay: they are the business's records.
+     *
+     * @param except files that aren't let go yet: whoever keeps them does it later
      */
-    java.util.List<String> retireProfileFiles(UUID shopId);
+    java.util.List<String> retireProfileFiles(UUID shopId, java.util.Set<UUID> except);
 
     /**
      * The file's bytes (for reading a registration document), if it exists and is at most {@code maxBytes} long;
      * empty if there is no such file. IllegalStateException if it is longer. Call it outside a transaction: it
-     * downloads from storage.
+     * downloads from storage. Empty too for one that is locked or kept out of use.
      */
     Optional<byte[]> read(UUID fileId, long maxBytes);
 
     /**
      * @param shopId      null for a ticket file (it belongs to a person)
-     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, CARD_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
+     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, CARD_PHOTO, WORK_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
      *                    PRODUCT_PHOTO
      * @param contentType e.g. image/jpeg
      * @param uploadedBy  who sent it

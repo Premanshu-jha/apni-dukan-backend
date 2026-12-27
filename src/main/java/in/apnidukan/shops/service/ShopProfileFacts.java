@@ -24,11 +24,19 @@ public class ShopProfileFacts implements ProfileFacts {
     public Section about(UUID userId) {
         List<String> lines = jdbc.query("SELECT m.role, s.name, s.shop_code, s.type, s.status, s.area, s.city "
                         + "FROM shop_members m JOIN shops s ON s.id = m.shop_id WHERE m.user_id = ?",
-                (rs, i) -> role(rs.getString("role")) + " of " + rs.getString("name") + " (code "
+                (rs, i) -> role(rs.getString("role")) + " of " + ProfileFacts.typed(rs.getString("name")) + " (code "
                         + rs.getLong("shop_code") + ", " + rs.getString("type").toLowerCase(Locale.ROOT) + ", "
-                        + rs.getString("area") + ", " + rs.getString("city") + "): "
+                        + ProfileFacts.typed(rs.getString("area")) + ", " + ProfileFacts.typed(rs.getString("city")) + "): "
                         + status(rs.getString("status")), userId);
         return lines.isEmpty() ? null : new Section(20, "Business", lines);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Business business(UUID userId) {
+        return jdbc.query("SELECT m.role, s.id, s.shop_code, s.name, s.type FROM shop_members m JOIN shops s ON s.id = m.shop_id WHERE m.user_id = ?",
+                (rs, i) -> new Business(rs.getString("role"), rs.getObject("id", UUID.class), rs.getLong("shop_code"), rs.getString("name"),
+                        rs.getString("type")), userId).stream().findFirst().orElse(null);
     }
 
     private static String role(String role) {

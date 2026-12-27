@@ -1,0 +1,8 @@
+{
+  "type": "string",
+  "enum": [
+    "no",
+    "yes"
+  ],
+  "description": "Somebody in the picture is clearly a child: a baby, a toddler or a young schoolchild. A teenager, a grown-up who looks young, or anybody you aren't sure about is \"no\". Say nothing else about them"
+}

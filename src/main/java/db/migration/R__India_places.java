@@ -1,5 +1,6 @@
 package db.migration;
 
+import db.fill.SalonCityList;
 import org.flywaydb.core.api.migration.BaseJavaMigration;
 import org.flywaydb.core.api.migration.Context;
 import org.slf4j.LoggerFactory;
@@ -27,7 +28,8 @@ import java.util.zip.CRC32;
  *
  * <p>A repeatable migration: Flyway runs it after the versioned ones, and again whenever either CSV changes (its
  * checksum is the files'), so updating the data is editing a CSV. Pincodes are updated in place (inserted, changed,
- * removed); cities are replaced. All in Flyway's transaction: a broken file changes nothing.
+ * removed); cities are replaced. All in one transaction: a broken file changes nothing. Then the salon list's cities follow
+ * ({@link SalonCityList}), in transactions of their own; stopped there, all of it runs again from the start.
  */
 public class R__India_places extends BaseJavaMigration {
 
@@ -40,7 +42,13 @@ public class R__India_places extends BaseJavaMigration {
         CRC32 crc = new CRC32();
         crc.update(read(PINCODES));
         crc.update(read(CITIES));
-        return (int) crc.getValue();
+        return 31 * (int) crc.getValue() + SalonCityList.ROUND;
+    }
+
+    /** Its own transactions: filling the salon list in one would hold every salon until the end. */
+    @Override
+    public boolean canExecuteInTransaction() {
+        return false;
     }
 
     @Override
@@ -55,11 +63,22 @@ public class R__India_places extends BaseJavaMigration {
             LoggerFactory.getLogger(R__India_places.class).warn("india_pincodes/india_cities missing: not loaded");
             return;
         }
-        try (Statement st = db.createStatement()) {
-            st.execute("SET LOCAL lock_timeout = '3s'");
+        boolean auto = db.getAutoCommit();
+        db.setAutoCommit(false);
+        try {
+            try (Statement st = db.createStatement()) {
+                st.execute("SET LOCAL lock_timeout = '3s'");
+            }
+            loadPincodes(db, rows(PINCODES, 8));
+            loadCities(db, rows(CITIES, 4));
+            db.commit();
+        } catch (SQLException | RuntimeException e) {
+            db.rollback();
+            throw e;
+        } finally {
+            db.setAutoCommit(auto);
         }
-        loadPincodes(db, rows(PINCODES, 8));
-        loadCities(db, rows(CITIES, 4));
+        SalonCityList.fill(db);
     }
 
     private static void loadPincodes(Connection db, List<String[]> rows) throws SQLException {

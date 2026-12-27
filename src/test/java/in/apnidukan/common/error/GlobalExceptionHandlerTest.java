@@ -14,6 +14,7 @@ class GlobalExceptionHandlerTest {
     @Test
     void aDataStoreThatDoesntAnswerIs503WithRetryAfter() {
         for (Exception e : new Exception[] {new RedisConnectionFailureException("down"), new QueryTimeoutException("slow"),
+                new org.springframework.data.redis.RedisSystemException("x", new io.lettuce.core.RedisException("Commands are rejected")),
                 new org.springframework.transaction.CannotCreateTransactionException("no connection")}) {
             ResponseEntity<ErrorResponse> r = handler.handleUnavailable(e);
             assertThat(r.getStatusCode().value()).isEqualTo(503);

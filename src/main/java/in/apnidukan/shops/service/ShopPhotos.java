@@ -33,8 +33,6 @@ import java.util.UUID;
 @Service
 public class ShopPhotos {
 
-    public static final int INSIDE_MAX = 6;
-    public static final int INSIDE_MIN = 2;
     static final int REASONS_MAX = 3;
 
     private final ShopPhotoStore store;
@@ -122,7 +120,8 @@ public class ShopPhotos {
     void changed(Shop shop, PhotoKind kind, UUID fileId, Boolean fromCamera, Instant now) {
         boolean approved = kind != PhotoKind.VIDEO && review.lastApproved(shop.getId())
                 .filter(a -> fileId.equals(kind == PhotoKind.OWNER ? a.ownerPhotoFileId() : a.shopPhotoFileId())).isPresent();
-        // Back to the one our team approved last: nothing new to look at
+        // Back to the one our team approved last: nothing new to look at. Unless we took it off since: a person looks at whatever comes next
+        approved &= kind != PhotoKind.FRONT || shop.customerPhotoFileId() != null;
         store.put(shop.getId(), kind, fileId, 0, approved ? PhotoState.OK : PhotoState.CHECKING, fromCamera, now);
         store.notInUse(shop.getId(), kind, List.of(fileId));
         store.dropReplaced(shop.getId(), kind);
@@ -140,11 +139,6 @@ public class ShopPhotos {
 
     boolean uses(UUID fileId) {
         return store.uses(fileId);
-    }
-
-    /** The inside photos customers see now, in order. */
-    List<UUID> insideShown(UUID shopId) {
-        return store.insideShown(shopId, INSIDE_MAX);
     }
 
     /** The inside photos now, in order. */

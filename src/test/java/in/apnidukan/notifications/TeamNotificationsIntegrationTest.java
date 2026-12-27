@@ -257,7 +257,7 @@ class TeamNotificationsIntegrationTest {
     }
 
     @Test
-    void aPromiseComingUpIsToldOnceWhenItIsNear() {
+    void aPromiseComingUpIsToldWhenItIsNearAndOnceMoreAtTheEnd() {
         subscribe(neha, "neha");
         write(anil, "My refund did not come");
         get("/admin/tickets/" + ticket(), neha);   // read, and not answered
@@ -268,12 +268,23 @@ class TeamNotificationsIntegrationTest {
         CLOCK.advance(Duration.ofHours(2));
         assertThat(round()).containsExactly("neha TEAM_ACKNOWLEDGE Tell them we have it|/tickets/" + ticket());
         assertThat(PUSHED.toString()).contains("must be acknowledged by 20 Dec, 12:00 PM");
-        CLOCK.advance(Duration.ofDays(4));
+        CLOCK.advance(Duration.ofMinutes(119));
+        assertThat(round()).isEmpty();
+        CLOCK.advance(Duration.ofMinutes(1));   // the last hour
+        assertThat(round()).containsExactly("neha TEAM_ACKNOWLEDGE Last call: tell them we have it|/tickets/" + ticket());
+        assertThat(round()).isEmpty();
+        CLOCK.advance(Duration.ofDays(4).minusHours(2));
         assertThat(round()).isEmpty();   // 4 days and 21 hours
         CLOCK.advance(Duration.ofDays(1));
         signedInAgain();
         assertThat(round()).containsExactly("neha TEAM_TICKET_DUE A ticket is due|/tickets/" + ticket());
         assertThat(PUSHED.toString()).contains("was promised by 26 December");
+        assertThat(round()).isEmpty();
+        CLOCK.advance(Duration.ofHours(22));
+        signedInAgain();
+        assertThat(round()).isEmpty();
+        CLOCK.advance(Duration.ofHours(1));   // 4 hours before the 7 days are over
+        assertThat(round()).containsExactly("neha TEAM_TICKET_DUE Last call: a ticket is due|/tickets/" + ticket());
         assertThat(round()).isEmpty();
     }
 

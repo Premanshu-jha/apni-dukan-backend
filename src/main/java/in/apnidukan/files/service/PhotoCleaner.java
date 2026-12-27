@@ -55,7 +55,38 @@ final class PhotoCleaner {
         } finally {
             g.dispose();
         }
-        return writeJpeg(target);
+        return writeJpeg(target, QUALITY);
+    }
+
+    /**
+     * A small copy of a cleaned photo (SmallPhotos): halved until it is nearly there, then drawn at its size, so that nothing is
+     * jagged. One that is small already stays as large as it is. 400 UNREADABLE_PHOTO as for clean.
+     */
+    static byte[] small(byte[] cleaned) {
+        BufferedImage picture = read(cleaned);
+        int w = picture.getWidth();
+        int h = picture.getHeight();
+        double scale = Math.min(1.0, Math.min((double) SmallPhotos.WIDTH / w, (double) SmallPhotos.HEIGHT / h));
+        int tw = Math.max(1, (int) Math.round(w * scale));
+        int th = Math.max(1, (int) Math.round(h * scale));
+        while (picture.getWidth() / 2 >= tw && picture.getHeight() / 2 >= th && picture.getWidth() > tw) {
+            picture = drawn(picture, picture.getWidth() / 2, picture.getHeight() / 2);
+        }
+        return writeJpeg(drawn(picture, tw, th), SmallPhotos.QUALITY);
+    }
+
+    private static BufferedImage drawn(BufferedImage source, int w, int h) {
+        BufferedImage target = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = target.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, w, h);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(source, 0, 0, w, h, null);
+        } finally {
+            g.dispose();
+        }
+        return target;
     }
 
     private static BufferedImage read(byte[] bytes) {
@@ -124,14 +155,14 @@ final class PhotoCleaner {
         return out;
     }
 
-    private static byte[] writeJpeg(BufferedImage image) {
+    private static byte[] writeJpeg(BufferedImage image, float quality) {
         ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (MemoryCacheImageOutputStream stream = new MemoryCacheImageOutputStream(out)) {
             writer.setOutput(stream);
             ImageWriteParam param = writer.getDefaultWriteParam();
             param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-            param.setCompressionQuality(QUALITY);
+            param.setCompressionQuality(quality);
             writer.write(null, new IIOImage(image, null, null), param);
         } catch (IOException e) {
             throw new IllegalStateException("Could not write the photo", e);

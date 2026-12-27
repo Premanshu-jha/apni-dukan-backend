@@ -11,6 +11,12 @@ import java.util.UUID;
 public interface FieldAssignments {
 
     /**
+     * 404, as for any business they may not see, unless this person of our team may see it: a super admin every one, a field agent those
+     * assigned to them. Returns their role.
+     */
+    TeamRole requireCanSee(UUID adminId, UUID shopId);
+
+    /**
      * An admin stopped covering pincodes (removed from their list), or stopped being a field agent (made a super
      * admin, removed from the team, account deleted): each business waiting for their visit in those pincodes (every
      * one, when {@code removed} is null) goes to the least-loaded field agent who covers its pincode, or to

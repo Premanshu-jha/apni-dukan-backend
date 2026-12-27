@@ -88,6 +88,12 @@ public class ShopPhotoStore {
                 fileId);
     }
 
+    /** One the owner replaced already, which customers went on seeing until its successor is approved: gone. */
+    public void hidden(UUID shopId, PhotoKind kind, UUID fileId) {
+        jdbc.update("UPDATE shop_photos SET shown = false WHERE shop_id = ? AND kind = ? AND file_id = ? AND NOT in_use", shopId, kind.name(), fileId);
+        dropReplaced(shopId, kind);
+    }
+
     /** The inside photos customers see, in order: approved ones, with a replaced one until its turn is over. */
     public List<UUID> insideShown(UUID shopId, int most) {
         return jdbc.queryForList("SELECT file_id FROM shop_photos WHERE shop_id = ? AND kind = 'INSIDE' AND shown "
@@ -98,6 +104,11 @@ public class ShopPhotoStore {
     public boolean uses(UUID fileId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM shop_photos WHERE file_id = ?)",
                 Boolean.class, fileId));
+    }
+
+    /** Its file goes. */
+    public void forgetFile(UUID shopId, UUID fileId) {
+        jdbc.update("DELETE FROM shop_photos WHERE shop_id = ? AND file_id = ?", shopId, fileId);
     }
 
     /** The shop closed for good, or is no salon any more ({@code kind}: only these; null: all). */

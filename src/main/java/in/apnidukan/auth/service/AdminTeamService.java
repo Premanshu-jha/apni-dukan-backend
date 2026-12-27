@@ -12,6 +12,7 @@ import in.apnidukan.common.notify.AccountMovedAlerts;
 import in.apnidukan.common.async.BackgroundTasks;
 import in.apnidukan.common.context.FieldAssignments;
 import in.apnidukan.common.context.PersonDetailsListener;
+import in.apnidukan.common.context.SignInNumberSeen;
 import in.apnidukan.common.context.SignOutEverywhereListener;
 import in.apnidukan.common.context.SupportDesk;
 import in.apnidukan.common.context.TeamLock;
@@ -92,6 +93,7 @@ public class AdminTeamService {
 
     /** The account-moved message in the app, to the devices from before the move too (whatever SMS and email do). */
     private final AccountMovedAlerts movedAlerts;
+    private final SignInNumberSeen numberSeen;
 
     public AdminTeamService(UserRepository users, JdbcTemplate jdbc, TestModeService testMode,
                             SessionRevocations revocations, RefreshTokenRepository refreshTokens,
@@ -99,7 +101,8 @@ public class AdminTeamService {
                             List<PersonDetailsListener> detailsListeners,
                             List<SignOutEverywhereListener> signOutListeners, EmailSender email, SmsSender sms,
                             BackgroundTasks background, Clock clock, SupportDesk supportDesk,
-                            TeamAlerts teamAlerts, AccountMovedAlerts movedAlerts) {
+                            TeamAlerts teamAlerts, AccountMovedAlerts movedAlerts, SignInNumberSeen numberSeen) {
+        this.numberSeen = numberSeen;
         this.movedAlerts = movedAlerts;
         this.supportDesk = supportDesk;
         this.teamAlerts = teamAlerts;
@@ -330,7 +333,9 @@ public class AdminTeamService {
             supportDesk.joinedSupport(userId, superAdminId);   // the Unassigned ones come to them
         }
         // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
+        boolean seen = false;
         if (newPhone) {
+            seen = numberSeen.changed(userId);   // one of our team may own a salon
             movedAlerts.moved(userId, in.phone().substring(6), null);   // the team moves it, not a sign-in
         }
         if (newPhone || newEmail) {
@@ -340,7 +345,8 @@ public class AdminTeamService {
         }
         if (newPhone) {
             // One email to the old address saying everything that changed (its phone and, if so, its email)
-            phoneNoticeAfterCommit(oldPhone, in.phone(), verifiedEmail, oldVerifiedEmail == null ? null : in.email());
+            phoneNoticeAfterCommit(oldPhone, in.phone(), verifiedEmail, oldVerifiedEmail == null ? null : in.email(),
+                    seen);
         } else {
             noticeAfterCommit(oldVerifiedEmail, in.email());
         }
@@ -521,7 +527,7 @@ public class AdminTeamService {
      * them), so a real owner notices at once if it wasn't asked for. After the change is saved; a failed notice
      * never undoes it.
      */
-    private void phoneNoticeAfterCommit(String oldPhone, String newPhone, String verifiedEmail, String newEmail) {
+    private void phoneNoticeAfterCommit(String oldPhone, String newPhone, String verifiedEmail, String newEmail, boolean seen) {
         String ending = newPhone.substring(6);
         String emailToo = newEmail == null ? "" : " and its email to " + AuthService.mask(newEmail);
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -533,7 +539,8 @@ public class AdminTeamService {
                     background.runAlways("phone-changed notice", () -> email.send(verifiedEmail,
                             "Your Clozest phone number was changed", "The Clozest team moved your Clozest account to "
                                     + "the phone number ending " + ending + emailToo + ". Every device was signed "
-                                    + "out.\n\nIf you didn't ask for this, contact Clozest support immediately."));
+                                    + "out." + AuthService.customersSee(seen)
+                                    + "\n\nIf you didn't ask for this, contact Clozest support immediately."));
                 }
             }
         });

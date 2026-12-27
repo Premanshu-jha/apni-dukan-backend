@@ -225,8 +225,8 @@ unknown field): 400. `LEAVE_TOO_LONG` has `details: {"days": 30}`. Answer 201:
 `status`: `WAITING`, `APPROVED`, `DECLINED`, `TAKEN_BACK`, `LAPSED` (its last day ended while waiting), `CLOSED` (the
 salon dropped to Start while it waited).
 
-- `GET /api/v1/salon/leave-requests/mine` — the barber's latest request (any plan), or the JSON `null` (200) before
-  his first. One still waiting after its last day already says `LAPSED`.
+- `GET /api/v1/salon/leave-requests/mine` — the barber's own latest request (any plan), or the JSON `null` (200) before
+  his first; never one of whoever had his profile before (theirs is `CLOSED` when the profile becomes somebody else's). One still waiting after its last day already says `LAPSED`.
 - `DELETE /api/v1/salon/leave-requests/{id}` — the barber takes it back while waiting: 204; else 409 `WRONG_STATUS`
   (`details: {"status": "APPROVED"}`); another barber's: 404 `NOT_FOUND`.
 - `POST /api/v1/salon/leave-requests/{id}/approve` — whoever may add leave today (the owner): the same leave block as

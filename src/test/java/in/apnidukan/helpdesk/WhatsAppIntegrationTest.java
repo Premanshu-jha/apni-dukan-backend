@@ -1519,7 +1519,7 @@ class WhatsAppIntegrationTest {
         long handBefore = count(byHand);
         transactions(() -> ticketService.receive(new in.apnidukan.helpdesk.service.InboundEmail("vikram@gmail.com",
                 "Vikram S", "Re: [CLZ-" + number + "] Refund", "<v2@gmail.com>", "Still no refund, please check", 0,
-                false, number, true), List.of()));
+                false, number, true, false), List.of()));
         Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
         assertThat(field(t, "status")).isEqualTo("OPEN");
         assertThat(count(toHim)).isEqualTo(before);   // nothing on WhatsApp to that number

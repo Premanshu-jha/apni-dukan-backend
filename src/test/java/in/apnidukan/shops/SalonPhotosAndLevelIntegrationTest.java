@@ -232,6 +232,41 @@ class SalonPhotosAndLevelIntegrationTest {
     }
 
     @Test
+    void aBrandIsRefusedOrTakenOffWithoutAWordAboutLevels() {
+        edit(Map.of("level", "BIG_BRAND", "brandName", "Looks", "branchName", "Kondapur"));
+        waiting();
+        long before = version();
+        Reply refused = noBrand(before);
+        assertThat(refused.status()).as(refused.text()).isEqualTo(200);
+        Object level = field(get("/admin/shops/" + salon, admin).body(), "level");
+        assertThat(field(level, "requested")).isNull();
+        assertThat(field(level, "brandName")).isNull();
+        String said = "Customers see Sharma Hair without a brand name. Not right? Write to us in the app.";
+        assertThat(brandTold()).containsExactly(said);
+        assertThat(field(noBrand(before).body(), "code")).isEqualTo("SHOP_CHANGED");
+        assertThat(noBrand(version()).status()).as("nothing there: nothing happens").isEqualTo(200);
+        assertThat(brandTold()).hasSize(1);
+
+        edit(Map.of("level", "CITY_BRAND", "brandName", "Looks", "branchName", "Kondapur"));
+        link(id(post("/admin/brands", Map.of("name", "Looks"), admin)));
+        assertThat(level("CITY_BRAND").status()).isEqualTo(200);
+        assertThat(noBrand(version()).status()).isEqualTo(200);
+        assertThat(jdbc.queryForMap("SELECT level, level_requested, brand_id, brand_name FROM shops WHERE id = ?", salon).values())
+                .containsOnlyNulls();
+        assertThat(brandTold()).containsExactly(said, said);
+    }
+
+    private List<String> brandTold() {
+        assertThat(told()).as("nothing about levels").isEmpty();
+        return jdbc.queryForList("SELECT body FROM notification_jobs WHERE type = 'SHOP_BRAND_CHANGED' AND user_id = ? AND channel = 'PUSH'",
+                String.class, owner);
+    }
+
+    private Reply noBrand(long version) {
+        return post("/admin/shops/" + salon + "/no-brand", Map.of("version", version), admin);
+    }
+
+    @Test
     void theOwnerIsToldWhenOurTeamCorrectsTheLevelAndNotWhenItAgrees() {
         edit(Map.of("level", "BIG_BRAND", "brandName", "Looks", "branchName", "Kondapur"));
         waiting();
@@ -364,44 +399,46 @@ class SalonPhotosAndLevelIntegrationTest {
     }
 
     @Test
-    void insidePhotosAreThisSalonsEachOnceNeverTheFrontOneAndAtMostSix() {
-        List<UUID> six = List.of(photo(), photo(), photo(), photo(), photo(), photo());
-        assertThat(insides(six).status()).isEqualTo(200);
-        assertThat(ids(get("/shops/me/photos", owner), "INSIDE")).containsExactlyElementsOf(six.stream().map(UUID::toString)
+    void insidePhotosAreThisSalonsEachOnceNeverTheFrontOneAndAtMostThree() {
+        List<UUID> three = List.of(photo(), photo(), photo());
+        assertThat(insides(three).status()).isEqualTo(200);
+        assertThat(ids(get("/shops/me/photos", owner), "INSIDE")).containsExactlyElementsOf(three.stream().map(UUID::toString)
                 .toList());
-        List<UUID> seven = new java.util.ArrayList<>(six);
-        seven.add(photo());
+        List<UUID> four = new java.util.ArrayList<>(three);
+        four.add(photo());
         UUID other = person();
         UUID theirs = file(draft(other, "Other"), other, "SHOP_PHOTO", "image/jpeg");
-        for (List<UUID> wrong : List.of(seven, List.of(six.get(0), six.get(0)), List.of(six.get(0), front),
-                List.of(six.get(0), theirs), List.of(six.get(0), ownerPhoto), List.of(six.get(0), UUID.randomUUID()))) {
+        for (List<UUID> wrong : List.of(four, List.of(three.get(0), three.get(0)), List.of(three.get(0), front),
+                List.of(three.get(0), theirs), List.of(three.get(0), ownerPhoto), List.of(three.get(0), UUID.randomUUID()))) {
             Reply r = insides(wrong);
             assertThat(r.status()).as(r.text()).isEqualTo(400);
             assertThat(r.text()).contains("insidePhotoFileIds");
         }
+        assertThat(insides(four).text()).as("an older app is told how many").contains("at most 3");
+        assertThat(ids(get("/shops/me/photos", owner), "INSIDE")).as("and nothing of it is saved").hasSize(3);
         // Another order, and fewer: as sent; an app that doesn't know them changes nothing
-        assertThat(insides(List.of(six.get(5), six.get(0))).status()).isEqualTo(200);
+        assertThat(insides(List.of(three.get(2), three.get(0))).status()).isEqualTo(200);
         UUID newFront = photo();
         assertThat(put("/shops/me/photos", Map.of("version", version(), "shopPhotoFileId", newFront), owner).status())
                 .isEqualTo(200);
         Reply now = get("/shops/me/photos", owner);
-        assertThat(ids(now, "INSIDE")).containsExactly(six.get(5).toString(), six.get(0).toString());
+        assertThat(ids(now, "INSIDE")).containsExactly(three.get(2).toString(), three.get(0).toString());
         assertThat(ids(now, "FRONT")).containsExactly(newFront.toString());
         assertThat(count("shop_photos WHERE shop_id = '" + salon + "'")).isEqualTo(4);   // replaced ones nobody saw are gone
     }
 
     @Test
-    void theNewAppNeedsTwoInsidePhotosAndALevelBeforeSubmitAndTodaysAppSubmitsAsBefore() {
-        assertThat(insides(List.of(inside.get(0))).status()).isEqualTo(200);
+    void theNewAppNeedsAnInsidePhotoBeforeSubmitButNoLevelAndTodaysAppSubmitsAsBefore() {
+        assertThat(insides(List.of()).status()).isEqualTo(200);
         edit(Map.of("category", "UNISEX_SALON"));
-        Reply one = submit();
-        assertThat(field(one.body(), "code")).as(one.text()).isEqualTo("PHOTOS_REQUIRED");
-        assertThat(one.text()).contains("insidePhotoFileIds");
-        assertThat(insides(inside).status()).isEqualTo(200);
-        Reply noLevel = submit();
-        assertThat(field(noLevel.body(), "code")).as(noLevel.text()).isEqualTo("REGISTRATION_INCOMPLETE");
-        assertThat(((Map<?, ?>) field(noLevel.body(), "details")).keySet()).isEqualTo(java.util.Set.of("level"));
-        edit(Map.of("level", "NEIGHBOURHOOD"));
+        Reply none = submit();
+        assertThat(field(none.body(), "code")).as(none.text()).isEqualTo("PHOTOS_REQUIRED");
+        assertThat(none.text()).contains("insidePhotoFileIds");
+        assertThat(insides(List.of(inside.get(0))).status()).isEqualTo(200);
+        // Its prices say its group now: no level is needed, and one an older app sends is kept
+        assertThat(field(submit().body(), "status")).isEqualTo("PENDING_VISIT");
+        jdbc.update("UPDATE shops SET status = 'DRAFT' WHERE id = ?", salon);
+        assertThat(field(edit(Map.of("level", "NEIGHBOURHOOD")).body(), "level")).isEqualTo("NEIGHBOURHOOD");
         assertThat(field(submit().body(), "status")).isEqualTo("PENDING_VISIT");
 
         // An app from before: no kind, no level, no inside photos
@@ -409,6 +446,29 @@ class SalonPhotosAndLevelIntegrationTest {
         assertThat(insides(List.of()).status()).isEqualTo(200);
         Reply old = submit();
         assertThat(field(old.body(), "status")).as(old.text()).isEqualTo("PENDING_VISIT");
+    }
+
+    @Test
+    void aBrandIsAskedForByItsNamesAloneAndABlankNameSaysTheSalonIsOfNone() {
+        Reply half = patch(Map.of("brandName", "Looks"));
+        assertThat(half.status()).isEqualTo(400);
+        assertThat(half.text()).contains("branchName");
+        Reply asked = edit(Map.of("brandName", "Looks", "branchName", "Kondapur"));
+        assertThat(field(asked.body(), "levelRequested")).isEqualTo("CITY_BRAND");   // as our team's page knows a brand
+        assertThat(field(asked.body(), "brandName")).isEqualTo("Looks");
+        assertThat(field(asked.body(), "level")).isNull();
+
+        Reply none = edit(Map.of("brandName", ""));
+        assertThat(field(none.body(), "levelRequested")).isNull();
+        assertThat(field(none.body(), "brandName")).isNull();
+        assertThat(field(none.body(), "branchName")).isNull();
+        // An approved brand goes the same way
+        UUID brand = UUID.randomUUID();
+        jdbc.update("INSERT INTO brands (id, name, name_key, created_at) VALUES (?, 'Looks', 'looks', now())", brand);
+        jdbc.update("UPDATE shops SET level = 'BIG_BRAND', brand_id = ?, brand_name = 'Looks', branch_name = 'Kondapur' "
+                + "WHERE id = ?", brand, salon);
+        assertThat(field(edit(Map.of("brandName", " ")).body(), "level")).isNull();
+        assertThat(jdbc.queryForObject("SELECT brand_id FROM shops WHERE id = ?", UUID.class, salon)).isNull();
     }
 
     // ---------- photos: our team ----------
@@ -519,7 +579,7 @@ class SalonPhotosAndLevelIntegrationTest {
     }
 
     @Test
-    void aLiveSalonTakesAPhotoAwayOrReordersWithoutACheckButKeepsTwo() {
+    void aLiveSalonTakesAPhotoAwayOrReordersWithoutACheckButKeepsOne() {
         UUID third = photo();
         assertThat(insides(List.of(inside.get(0), inside.get(1), third)).status()).isEqualTo(200);
         approvedFirst();
@@ -528,7 +588,50 @@ class SalonPhotosAndLevelIntegrationTest {
         assertThat(shownInside()).containsExactly(third.toString(), inside.get(0).toString(), inside.get(1).toString());
         assertThat(field(insides(List.of(third, inside.get(1))).body(), "recheckSince")).isNull();
         assertThat(shownInside()).containsExactly(third.toString(), inside.get(1).toString());
-        assertThat(insides(List.of(third)).status()).isEqualTo(400);
+        assertThat(insides(List.of(third)).status()).isEqualTo(200);
+        assertThat(shownInside()).containsExactly(third.toString());
+        assertThat(insides(List.of()).status()).isEqualTo(400);
+    }
+
+    /** From when six were allowed: nothing is deleted, customers see three, and it gets no more. */
+    @Test
+    void aSalonWithSixKeepsThemReordersRetakesAndRemovesButAddsNoneUntilItIsBelowThree() {
+        approvedFirst();
+        List<UUID> six = new java.util.ArrayList<>(inside);
+        for (int position = 3; position <= 6; position++) {
+            UUID more = photo();
+            jdbc.update("INSERT INTO shop_photos (shop_id, kind, file_id, position, state, in_use, shown, added_at) VALUES (?, 'INSIDE', ?, ?, "
+                    + "'OK', true, true, now())", salon, more, position);
+            six.add(more);
+        }
+        assertThat(ids(get("/shops/me/photos", owner), "INSIDE")).as("he sees all of his").hasSize(6);
+        assertThat(shownInside()).as("the first three").containsExactlyElementsOf(texts(six.subList(0, 3)));
+
+        assertThat(insides(six).status()).as("the same list again").isEqualTo(200);
+        List<UUID> turned = new java.util.ArrayList<>(six);
+        java.util.Collections.reverse(turned);
+        assertThat(insides(turned).status()).isEqualTo(200);
+        assertThat(shownInside()).containsExactlyElementsOf(texts(turned.subList(0, 3)));
+        List<UUID> seven = new java.util.ArrayList<>(turned);
+        seven.add(photo());
+        assertThat(insides(seven).status()).as("no more").isEqualTo(400);
+
+        // One taken again: the old one stays up until our team saw the new one
+        List<UUID> retaken = new java.util.ArrayList<>(turned);
+        retaken.set(0, photo());
+        assertThat(insides(retaken).status()).isEqualTo(200);
+        assertThat(shownInside()).containsExactlyElementsOf(texts(turned.subList(0, 3)));
+        assertThat(approve(true).status()).isEqualTo(200);
+        assertThat(shownInside()).containsExactlyElementsOf(texts(retaken.subList(0, 3)));
+
+        assertThat(insides(retaken.subList(0, 4)).status()).as("fewer, though above three").isEqualTo(200);
+        assertThat(insides(retaken.subList(0, 5)).status()).as("and not back").isEqualTo(400);
+        assertThat(insides(retaken.subList(0, 2)).status()).isEqualTo(200);
+        assertThat(insides(List.of(retaken.get(0), retaken.get(1), photo())).status()).as("below three: one more").isEqualTo(200);
+    }
+
+    private static List<String> texts(List<UUID> ids) {
+        return ids.stream().map(UUID::toString).toList();
     }
 
     @Test

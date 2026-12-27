@@ -12,6 +12,12 @@ import java.util.UUID;
  */
 public interface ShopDirectory {
 
+    /** In shops.shown_photo_file_id: our team took the outside photo off and no other is approved yet, so customers see none. No file has it. */
+    UUID NO_PHOTO = new UUID(0, 0);
+
+    /** SQL: a salon's outside photo as customers see it, of {@code shops s}; null: none. */
+    String FRONT_PHOTO = "NULLIF(COALESCE(s.shown_photo_file_id, s.shop_photo_file_id), CAST('00000000-0000-0000-0000-000000000000' AS uuid))";
+
     Optional<ShopCard> find(UUID shopId);
 
     /** find() by the shop's number (shops.shop_code, 1001 on: as in clozest.in/?from=1001). */
@@ -105,8 +111,11 @@ public interface ShopDirectory {
     /** What a salon's page shows of it besides its card. */
     SalonLooks salonLooks(UUID shopId);
 
+    /** All its inside photos a person approved, in order, also those past what customers see on its page: for its own cards. */
+    List<UUID> insidePhotos(UUID shopId);
+
     /**
-     * @param insidePhotoFileIds those a person approved, in order
+     * @param insidePhotoFileIds the first of those a person approved, in order: as many as customers see
      * @param brand              the one our team linked it to; null for none, and while its level isn't a brand's
      */
     record SalonLooks(List<UUID> insidePhotoFileIds, Brand brand) {
@@ -141,8 +150,14 @@ public interface ShopDirectory {
          */
         public static final double TYPO_SIMILARITY = 0.35;
 
-        /** The lower-cased name columns textMatches may be given: a shop's, and a service's in the two statements. */
-        private static final Set<String> COLUMNS = Set.of("lower(s.name)", "lower(v.name)", "lower(o.name)");
+        /** A salon's name in salon_list.words (its second line; the first is empty), and one line of them, unnested. */
+        public static final String LIST_NAME = "split_part(l.words, chr(10), 2)";
+        public static final String LIST_LINE = "line.name";
+
+        /** The lower-cased name columns textMatches may be given: a shop's, a service's in the two statements, and the city
+         *  list's. */
+        private static final Set<String> COLUMNS = Set.of("lower(s.name)", "lower(v.name)", "lower(o.name)",
+                LIST_NAME, LIST_LINE);
 
         public Search {
             serviceIcons = List.copyOf(serviceIcons);

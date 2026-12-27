@@ -64,6 +64,8 @@ public final class SecurityAlerts {
         SUPPORT_INBOX(1),
         /** Several different ones within an hour: the inbox gets nothing. */
         SUPPORT_INBOX_DOWN(1),
+        /** So many support emails in a day that new ones make no ticket (EmailLimitAlert). */
+        SUPPORT_EMAIL_LIMIT(2),
         /** MSG91's WhatsApp webhook keeps getting a wrong secret (10 in an hour): someone guessing, or a changed secret. */
         WHATSAPP_WEBHOOK(1),
         /** WhatsApp messages went but no delivery report came for 6 hours: the webhook or MSG91 is down. */
@@ -114,6 +116,7 @@ public final class SecurityAlerts {
             case SUPPORT_ACCOUNT_DELETION -> "Support deleted an account.";
             case SUPPORT_INBOX -> "One support email's copy failed.";
             case SUPPORT_INBOX_DOWN -> "Support emails aren't reaching the support inbox.";
+            case SUPPORT_EMAIL_LIMIT -> "Support emails make no more tickets today. Look in the support Gmail.";
             case WHATSAPP_WEBHOOK -> "The WhatsApp webhook keeps getting a wrong secret.";
             case WHATSAPP_REPORTS -> "No WhatsApp delivery reports for 6 hours.";
             case WHATSAPP_HELD -> "A salon's WhatsApp thank-yous are held for a check.";

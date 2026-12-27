@@ -17,6 +17,10 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -90,6 +94,8 @@ public class NotificationSendJob {
     static final int MAX_ATTEMPTS = 8;
     /** Booking SMS one customer can get in a day (a few bookings, moves and cancels); more is someone looping. */
     static final int SMS_PER_PERSON_PER_DAY = 10;
+    /** While the SMS budget can't be read. */
+    private static final Duration SMS_AGAIN_AFTER = Duration.ofSeconds(30);
     private static final String DAY_KEY = "sms-booking-day";
     private static final String PERSON_KEY = "sms-booking-person:";
     private static final String STAFF_KEY = "sms-staff-person:";
@@ -345,10 +351,20 @@ public class NotificationSendJob {
         Map<UUID, PushSubscription> devicesById = new java.util.HashMap<>();
         devices.byIds(exactDevices).forEach(d -> devicesById.putIfAbsent(d.id(), d));
         Map<UUID, UserDirectory.Person> people = smsTo.isEmpty() ? Map.of() : users.find(smsTo);
-        Map<UUID, Outcome> overBudget = overSmsBudget(batch, lease);
-        jobs.record(List.copyOf(overBudget.values()));   // dropped SMS: recorded at once, never sent
-
-        List<NotificationJob> toSend = batch.stream().filter(job -> !overBudget.containsKey(job.id())).toList();
+        Map<UUID, Outcome> overBudget = Map.of();
+        List<UUID> smsLater = List.of();
+        try {
+            overBudget = overSmsBudget(batch, lease);
+            jobs.record(List.copyOf(overBudget.values()));   // dropped SMS: recorded at once, never sent
+        } catch (QueryTimeoutException | RedisConnectionFailureException | RedisSystemException redisDown) {
+            // Can't be counted, so no SMS now (each costs money); the push messages of the batch go out all the same
+            smsLater = batch.stream().filter(job -> job.channel() == Channel.SMS).map(NotificationJob::id).toList();
+            jobs.releaseAll(smsLater, lease, now().plus(SMS_AGAIN_AFTER));   // their attempt isn't counted
+            log.warn("Redis didn't answer the SMS budget ({}); {} SMS wait", redisDown.getClass().getSimpleName(), smsLater.size());
+        }
+        Set<UUID> notNow = new HashSet<>(smsLater);
+        notNow.addAll(overBudget.keySet());
+        List<NotificationJob> toSend = batch.stream().filter(job -> !notNow.contains(job.id())).toList();
         Outcomes outcomes = new Outcomes();
         open.add(outcomes);
         java.util.concurrent.Semaphore slots = new java.util.concurrent.Semaphore(parallel);
@@ -443,7 +459,7 @@ public class NotificationSendJob {
             }
             // Otherwise this thread was stopped while sends still run: stop() writes what they bring back
         }
-        return givenBack;
+        return givenBack + smsLater.size();
     }
 
     /**
@@ -646,15 +662,22 @@ public class NotificationSendJob {
         return (isStaffMessage(job) ? STAFF_KEY : PERSON_KEY) + job.userId();
     }
 
+    /** After it was sent, so this never fails: the SMS would count as not sent and go out a second time. */
     private void countSms(NotificationJob job) {
-        long today = limits.hit(DAY_KEY, Duration.ofHours(24));
+        long today;
+        try {
+            today = limits.hit(DAY_KEY, Duration.ofHours(24));
+            limits.hit(personKey(job), Duration.ofHours(24));
+        } catch (DataAccessException redisDown) {
+            log.warn("Redis didn't count a sent SMS ({})", redisDown.getClass().getSimpleName());
+            return;
+        }
         // The counter passes each number once per 24 hours, so this logs once a day; point an alert at it
         if (today == Math.max(1, smsBookingDailyLimit * 8L / 10)) {
             log.warn("80% of the daily booking-SMS limit used ({} of {}). At {} booking SMS pause until the day "
                     + "is over; raise SMS_BOOKING_DAILY_LIMIT if this is real traffic.", today, smsBookingDailyLimit,
                     smsBookingDailyLimit);
         }
-        limits.hit(personKey(job), Duration.ofHours(24));
     }
 
     /** Cut to microseconds, what the database stores, so a lease read back compares equal. */

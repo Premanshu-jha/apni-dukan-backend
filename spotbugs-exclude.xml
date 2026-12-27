@@ -104,6 +104,17 @@
         <Class name="in.apnidukan.common.security.SessionRevocations"/>
         <Method name="revokeAllOrWarn"/>
     </Match>
+    <!-- The city list (GET /salons/list): its statements are put together from constants in that class and
+         Search.textMatches (see below); every value, also what was typed, is a parameter. -->
+    <Match>
+        <Or>
+            <Bug pattern="SQL_INJECTION"/>
+            <Bug pattern="SQL_INJECTION_SPRING_JDBC"/>
+            <Bug pattern="SQL_INJECTION_JDBC"/>
+            <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
+        </Or>
+        <Class name="in.apnidukan.shops.service.CityListReads"/>
+    </Match>
     <!-- The count of nearby salons: the list's statement inside count(*), found() builds both from constants. -->
     <Match>
         <Or>

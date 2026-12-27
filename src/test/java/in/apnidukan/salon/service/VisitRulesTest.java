@@ -215,6 +215,15 @@ class VisitRulesTest {
         }
     }
 
+    /** We never tick "from" beforehand for a service that a price group comes from: a "from" price doesn't count for it. */
+    @Test
+    void noServiceThatCountsForAPriceGroupIsSuggestedWithAFromPrice() {
+        for (in.apnidukan.common.context.SalonCategory kind : in.apnidukan.common.context.SalonCategory.values()) {
+            assertThat(ServiceCatalog.forKind(kind)).filteredOn(s -> in.apnidukan.salon.domain.CommonService.recognise(s.name(),
+                    s.durationMinutes(), kind).isPresent()).isNotEmpty().noneMatch(s -> s.priceIsFrom());
+        }
+    }
+
     @Test
     void theCatalogSuggestsSensibleTimesAndIntervals() {
         assertThat(ServiceCatalog.SERVICES).isNotEmpty();
@@ -234,7 +243,8 @@ class VisitRulesTest {
                 .containsExactly("Make-up 60", "Bridal make-up 180", "Mehendi 60");
         assertThat(ServiceCatalog.SERVICES).filteredOn(s -> s.name().equals("Saree draping"))
                 .singleElement().satisfies(s -> assertThat(s.durationMinutes()).isEqualTo(30));
-        assertThat(ServiceCatalog.SERVICES).extracting(s -> s.name()).doesNotContain("Body massage");
+        assertThat(ServiceCatalog.SERVICES).extracting(s -> s.name()).doesNotContain("Body massage", "Threading")
+                .contains("Body massage, 60 minutes", "Eyebrow threading", "Bridal trial");
     }
 
     @Test
@@ -244,12 +254,12 @@ class VisitRulesTest {
                     .containsExactlyInAnyOrderElementsOf(ServiceCatalog.SERVICES);
         }
         assertThat(ServiceCatalog.forKind(SalonCategory.BEAUTY_PARLOUR)).extracting(s -> s.name())
-                .startsWith("Threading", "Facial", "Waxing", "Face clean-up", "Women's haircut", "Make-up",
-                        "Bridal make-up", "Mehendi", "Saree draping");
+                .startsWith("Eyebrow threading", "Facial", "Waxing", "Face clean-up", "Women's haircut", "Make-up",
+                        "Bridal make-up", "Bridal trial", "Mehendi", "Saree draping");
         assertThat(ServiceCatalog.forKind(SalonCategory.MENS_SALON)).extracting(s -> s.name())
                 .startsWith("Haircut", "Beard trim", "Haircut and beard").endsWith("Women's haircut", "Saree draping");
         assertThat(ServiceCatalog.forKind(SalonCategory.SPA_WELLNESS)).extracting(s -> s.name())
-                .startsWith("Head massage", "Facial", "Hair spa");
+                .startsWith("Body massage, 60 minutes", "Head massage", "Facial", "Hair spa");
         assertThat(ServiceCatalog.forKind(SalonCategory.UNISEX_SALON)).extracting(s -> s.name())
                 .startsWith("Haircut", "Women's haircut", "Beard trim");
         assertThat(ServiceCatalog.forKind(SalonCategory.OTHER))

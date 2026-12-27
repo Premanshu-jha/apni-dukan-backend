@@ -84,6 +84,11 @@ final class SalonSearch {
                 icons(lower));
     }
 
+    /** Whether the words name a service of our list ("facial", "hair col"), not somebody's salon: they name one of its pictures. */
+    static boolean namesAService(ShopDirectory.Search search) {
+        return !search.serviceIcons().isEmpty();
+    }
+
     /** The text for LIKE with its own backslash, % and _ escaped (backslash is LIKE's escape character). */
     static String escapeLike(String text) {
         return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");

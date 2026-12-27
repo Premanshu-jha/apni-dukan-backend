@@ -25,13 +25,16 @@ public final class TestData {
         jdbc.update("UPDATE licence_ai_alert SET problem = NULL, problem_since = NULL, emailed_at = NULL, announced = false, owed_problem = NULL, owed_since = NULL");
         jdbc.update("UPDATE files SET locked = false WHERE locked");
         jdbc.update("UPDATE otp_test_mode SET until = NULL, turned_on_by = NULL, turned_on_at = NULL");
+        jdbc.update("DELETE FROM price_group_ranges WHERE city_id IS NOT NULL");
         jdbc.update("DELETE FROM app_releases");
         jdbc.update("UPDATE whatsapp_connection SET disconnected_at = NULL, disconnect_event = NULL");
         jdbc.update("UPDATE analytics_settings SET play_fee_bps = 1500, user_choice_fee_bps = 1100, version = 0, "
                 + "changed_at = NULL, changed_by = NULL");
         jdbc.update("UPDATE app_update_settings SET min_version_code = NULL, store_version_code = NULL, version = 0, "
                 + "changed_at = NULL, changed_by = NULL");
-        for (String table : new String[] {"whatsapp_thanked", "whatsapp_salon_holds", "whatsapp_day_slots",
+        for (String table : new String[] {"directions_yes", "salon_cant_find", "salon_cant_find_free", "salon_number_notices", "salon_price_answers", "salon_price_checks", "salon_work_photo_reports", "salon_work_photos", "salon_public_numbers", "salon_number_grace", "salon_page_decisions", "salon_page_checks", "salon_women_staff", "salon_pages",
+                "salon_price_suggestions", "salon_price_group_notes", "salon_price_group_events", "salon_price_groups",
+                "whatsapp_thanked", "whatsapp_salon_holds", "whatsapp_day_slots",
                 "whatsapp_day_people", "whatsapp_events", "whatsapp_words", "whatsapp_user_ids", "whatsapp_pauses",
                 "plan_launch_notices", "leave_requests", "loyalty_settings", "loyalty_visits", "loyalty_rewards",
                 "loyalty_marks", "loyalty_seen", "job_marks", "walk_in_birthdays", "user_birthdays", "birthday_sent",
@@ -48,9 +51,10 @@ public final class TestData {
                 "appointments", "walk_in_access", "salon_pauses", "notification_jobs", "push_devices_retired", "team_told", "support_chat_reads", "admin_push_devices", "push_subscriptions",
                 "staff_hours_aud", "staff_services_aud", "salon_staff_aud",
                 "salon_services_aud", "salon_settings_aud", "shop_members_aud", "shops_aud", "revinfo", "staff_hours",
-                "staff_services", "salon_staff", "salon_services", "salon_settings", "shop_members", "public_photos",
+                "staff_services", "salon_staff_former", "salon_staff", "salon_services", "salon_settings", "shop_members", "public_photos",
                 "public_photo_checks", "shops", "brands",
-                "admin_sessions", "refresh_tokens", "users", "salon_versions"}) {
+                "admin_sessions", "refresh_tokens", "users", "salon_versions", "salon_list",
+                "salon_list_words"}) {
             jdbc.update("DELETE FROM " + table);
         }
     }

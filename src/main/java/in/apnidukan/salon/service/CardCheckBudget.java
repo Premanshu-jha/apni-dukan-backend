@@ -86,14 +86,21 @@ class CardCheckBudget {
     }
 
     /** Not a word about the salon or the owner, and no link: who acts, and how, is in the written procedure. */
-    void lockedEmail(CardCheck.WhyLocked why, UUID picture) {
-        email("Clozest: a card picture was locked", switch (why) {
-            case CHILD -> "The check of a salon's own card picture found what may be a sexual picture of a child.";
-            case NO_LOOK -> "The AI refused to look at a salon's own card picture. That proves nothing about the owner, but it "
-                    + "may be a sexual picture of a child.";
-            case TEAM -> "Somebody of our team locked a salon's own card picture.";
-        } + " Nobody gets a link to it, it can't be deleted, and the salon's own pictures are stopped until a super admin "
-                + "decides. Follow the written procedure first: don't open, send or delete the picture. It is on the admin "
+    void lockedEmail(CardCheck.LockedKind kind, CardCheck.WhyLocked why, UUID picture) {
+        String what = switch (kind) {
+            case CARD -> "a salon's own card picture";
+            case WORK -> "a photo of a salon's work";
+            case SHOP -> "a salon's outside or inside photo";
+            case CHAT -> "a file in a support ticket";
+        };
+        email("Clozest: a picture was locked", switch (why) {
+            case CHILD -> "The check found that " + what + " may show a child in a sexual way.";
+            case NO_LOOK -> "The AI refused to look at " + what + ". That proves nothing about the owner, but it may show a child in a sexual "
+                    + "way.";
+            case TEAM -> "Somebody of our team locked " + what + ".";
+        } + " Nobody gets a link to it, and it can't be deleted"
+                + (kind == CardCheck.LockedKind.CHAT ? "" : "; the salon's own pictures are stopped until a super admin decides")
+                + ". Follow the written procedure first: don't open, send or delete the picture. It is on the admin "
                 + "website, Salon cards, Locked. Picture: " + picture);
     }
 

@@ -1,5 +1,6 @@
 package in.apnidukan.salon.repo;
 
+import in.apnidukan.common.context.NumberNeeded;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -131,8 +132,12 @@ public class VisitFollowUpStore {
     /** A lapsed salon takes no new bookings, so isn't suggested either: while payments are set up (PaymentsReady). */
     private final in.apnidukan.common.context.PaymentsReady payments;
 
-    public VisitFollowUpStore(JdbcTemplate jdbc, in.apnidukan.common.context.PaymentsReady payments) {
+    private final NumberNeeded numbers;
+
+    public VisitFollowUpStore(JdbcTemplate jdbc, in.apnidukan.common.context.PaymentsReady payments,
+                              NumberNeeded numbers) {
         this.jdbc = jdbc;
+        this.numbers = numbers;
         this.payments = payments;
     }
 
@@ -231,6 +236,7 @@ public class VisitFollowUpStore {
      */
     public Taken takeReminders(Instant now, int limit, java.util.function.Predicate<UUID> ownGap) {
         List<Object[]> rows = new ArrayList<>();
+        String who = numbers.who().name();
         jdbc.query("""
                         WITH candidates AS MATERIALIZED (
                             (SELECT appointment_id FROM visit_follow_ups WHERE remind_at <= ?
@@ -258,7 +264,10 @@ public class VisitFollowUpStore {
                             s.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM salon_pauses sp
                                 WHERE sp.shop_id = t.shop_id AND sp.paused_until > ?)
                                 AND (NOT ? OR NOT EXISTS (SELECT 1 FROM salon_subscriptions sub
-                                    WHERE sub.shop_id = t.shop_id AND sub.bookable_until <= ?)) AS salon_approved,
+                                    WHERE sub.shop_id = t.shop_id AND sub.bookable_until <= ?))
+                                AND (? = 'NOBODY' OR
+                        """ + NumberNeeded.HAS + "t.shop_id) OR ? = 'NEW_SALONS' AND " + NumberNeeded.LIVE_BEFORE + """
+                        t.shop_id)) AS salon_approved,
                             EXISTS (SELECT 1 FROM visit_follow_ups n WHERE n.customer_id = t.customer_id
                                     AND n.completed_at > t.completed_at) AS visited_since,
                             ARRAY(SELECT aps.service_id FROM appointment_services aps
@@ -286,7 +295,7 @@ public class VisitFollowUpStore {
                         instantOrNull(rs, "was_due"), instantOrNull(rs, "was_own"),
                         rs.getObject("visit_day", java.time.LocalDate.class)}),
                 AppointmentStore.at(now), limit, AppointmentStore.at(now), limit, limit, AppointmentStore.at(now),
-                AppointmentStore.at(now), payments.ready(), AppointmentStore.at(now));
+                AppointmentStore.at(now), payments.ready(), AppointmentStore.at(now), who, numbers.version(), who);
         List<Reminder> out = new ArrayList<>();
         for (Object[] r : rows) {
             UUID id = (UUID) r[0];

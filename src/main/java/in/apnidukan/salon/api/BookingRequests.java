@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.salon.domain.BlockType;
+import in.apnidukan.salon.domain.PaidMore;
 import in.apnidukan.salon.domain.RatingTag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -34,16 +35,22 @@ public final class BookingRequests {
     /**
      * @param expectedPricePaise optional: the total the app showed (the free time's price, with the reward when
      *                           shown); a different total now is 409 PRICE_CHANGED and nothing is booked
+     * @param expectedPriceIsFrom optional: whether the app showed that total as "from" (one of the services chosen has such a price); another
+     *                           answer now is 409 PRICE_CHANGED too: a fixed price must not become an open one between looking and booking
      * @param staffId            optional: the barber the customer chose; only he is booked (409 SLOT_TAKEN when his time
      *                           is gone, 409 BARBER_NOT_AVAILABLE when he can't be booked for these services). Left out:
      *                           any barber
+     * @param person             optional: the number shown beside that barber's name (BarberCard.person). Another one now: 409 PERSON_CHANGED,
+     *                           nothing is booked
      */
     public record Book(@NotNull UUID salonId,
                        @NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                        @NotNull Instant startAt,
                        Boolean earlierAlert,
                        @PositiveOrZero Long expectedPricePaise,
-                       UUID staffId) {
+                       Boolean expectedPriceIsFrom,
+                       UUID staffId,
+                       Integer person) {
     }
 
     /** Switch "tell me if an earlier slot opens" on or off for my booking. */
@@ -55,10 +62,12 @@ public final class BookingRequests {
      * @param stars   1 to 5
      * @param tags    optional: what went well (ON_TIME, CLEAN, FRIENDLY, SKILLED, GOOD_VALUE); left out = none
      * @param comment optional, up to 300 characters; only the salon sees it. Blank or left out = none
+     * @param paidMore optional: "Did you pay more?" (the booking's priceQuestion); only our team sees it. Left out = no answer, also
+     *                when there was one. Not asked about this visit: nothing is kept
      */
     public record RateVisit(@NotNull @Min(1) @Max(5) Integer stars,
                             @Size(max = 5) List<@NotNull RatingTag> tags,
-                            @Size(max = 300) String comment) {
+                            @Size(max = 300) String comment, PaidMore paidMore) {
     }
 
     /**
@@ -74,8 +83,15 @@ public final class BookingRequests {
      *                when he is free, else any other
      * @param expectedPricePaise optional: the total the app showed for the new time; when it isn't the price now (an
      *                offer ended meanwhile), 409 PRICE_CHANGED and nothing moves
+     * @param anyone  the customer chose a woman before, and now tapped "Anyone", which may be a man. Without it and without staffId such a
+     *                booking only goes to women, or stays with whom it is. Also ends the question who serves them, once the salon changed that
+     * @param byName  the customer tapped staffId's name for this move. While they haven't answered to a person the salon changed, only then is
+     *                that person their choice; an app that fills in whom it is with doesn't answer for them
+     * @param person  the number shown beside staffId's name. Another one now: 409 PERSON_CHANGED, nothing moves. Without it nobody is their
+     *                choice once the one they asked for is gone
      */
-    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise) {
+    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise, Boolean anyone, Boolean byName,
+                             Integer person) {
     }
 
     /**
@@ -127,8 +143,16 @@ public final class BookingRequests {
     public record Start(@Pattern(regexp = "[0-9]{4}") String code, Boolean withoutCode) {
     }
 
-    /** Give the appointment to another barber, same time. */
-    public record Reassign(@NotNull UUID staffId) {
+    /**
+     * Give the appointment to another barber, same time.
+     * @param customerSaidYes the customer chose a woman, was asked, and agreed to this person; needed for anybody customers don't see as a
+     *                        woman (409 ASK_CUSTOMER_FIRST), and ignored for every other booking
+     */
+    public record Reassign(@NotNull UUID staffId, Boolean customerSaidYes) {
+
+        public Reassign(UUID staffId) {
+            this(staffId, null);
+        }
     }
 
     /** The salon cancels a booking or a walk-in; the reason is sent to the customer. */

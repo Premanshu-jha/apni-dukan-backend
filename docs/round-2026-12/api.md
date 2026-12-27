@@ -175,6 +175,9 @@ Multipart `file`. 201 with the same answer as `POST /files/ticket`, plus `durati
 - Not sent within a day: deleted, as every ticket file. Sent: kept as long as the request's other files.
 
 ### Email to support
+**Changed on 26 Dec 2026 (V316):** a person's new email makes a ticket and gets one automatic reply again; see "Support chat" in the README. What follows is how it
+was in this round.
+
 A new email to support@clozest.in makes no ticket and gets no automatic answer: the team reads it in the mailbox. A
 reply to one of our own emails still goes into that request: its `[CLZ-…]` in the subject, its sender proven by Cloudflare,
 and the request's own account by its verified email (on a request with no account: its address). This is checked before any
@@ -525,8 +528,8 @@ team sees it as a claim, and **a person looks at every photo before a customer d
 `PUT /api/v1/shops/me/photos {version, ownerPhotoFileId?, shopPhotoFileId?, insidePhotoFileIds?, fromCamera?}`, the owner only:
 - As today, a field left out stays. Files are uploaded first (`POST /files`): `OWNER_PHOTO` for the owner's, `SHOP_PHOTO` for the
   front and the inside.
-- `insidePhotoFileIds`: the whole list in order, each once, at most 6; a salon only. While signing up it may be shorter (it is
-  saved as it goes); a live salon keeps 2 to 6 (400).
+- `insidePhotoFileIds`: the whole list in order, each once, at most 3 (6 until the round of 26 Dec 2026: a salon that has more keeps them, in any order,
+  retaken or fewer, but adds none until it is below 3); a salon only. A live salon keeps at least 1. Else 400 naming the field.
 - `fromCamera`: the ids among these the app took with its own camera.
 - A new photo is `CHECKING`. On a live salon it needs the edit code and starts a re-check, as a new front photo does today. Only a
   new order, or fewer: neither.
@@ -543,7 +546,7 @@ wrong ones again. The app has the words, in six languages, with how to fix each.
   the new `OWNER_PHOTO_UNCLEAR`). An app that shows the photos leaves those four out.
 
 **`POST /api/v1/shops/me/submit`**: 409 `PHOTOS_REQUIRED` while one is `SENT_BACK` (`details.photoIds`). **A salon that said what
-kind it is** (`category`) also needs at least 2 inside photos (`details.insidePhotoFileIds`) and a level (409
+kind it is** (`category`) also needs at least 1 inside photo (`details.insidePhotoFileIds`) and a level (409
 `REGISTRATION_INCOMPLETE`, `details.level`). Only the new app asks for the kind, so today's app signs up as before; our team then
 sees there are no inside photos.
 

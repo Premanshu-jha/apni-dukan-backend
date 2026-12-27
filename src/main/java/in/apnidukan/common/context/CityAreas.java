@@ -16,6 +16,16 @@ public interface CityAreas {
      */
     Optional<Area> around(double latitude, double longitude);
 
+    /**
+     * The same city as the salon list knows it (list_cities, filled by SalonCityList with the same rule). Empty also until
+     * that ran.
+     */
+    Optional<City> cityOf(double latitude, double longitude);
+
+    /** @param id list_cities.id, which salon_list.city_id says too */
+    record City(int id, String name) {
+    }
+
     /** A city (or district): its name as people say it, and its pincodes. */
     record Area(String name, List<String> pincodes) {
         public Area {

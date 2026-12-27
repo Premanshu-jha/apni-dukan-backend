@@ -19,6 +19,7 @@ import in.apnidukan.common.context.AccountDeletionListener;
 import in.apnidukan.common.context.LanguageChangeListener;
 import in.apnidukan.common.context.PersonDetailsListener;
 import in.apnidukan.common.context.PhoneChangeListener;
+import in.apnidukan.common.context.SignInNumberSeen;
 import in.apnidukan.common.context.SignOutEverywhereListener;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.TestAccountShops;
@@ -62,7 +63,7 @@ import java.util.UUID;
  * database transaction, then notices (SMS, email) after it has committed.
  */
 @Service
-public class AuthService implements in.apnidukan.common.context.AccountDeletions {
+public class AuthService implements in.apnidukan.common.context.AccountDeletions, in.apnidukan.common.context.NumberCodes {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
@@ -122,6 +123,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
     private final PlayReviewNumber playReview;
     /** The account-moved message in the app, to the devices from before the move too (whatever SMS and email do). */
     private final AccountMovedAlerts movedAlerts;
+    private final SignInNumberSeen numberSeen;
     private final SecureRandom random = new SecureRandom();
 
     public AuthService(UserRepository users, RefreshTokenRepository refreshTokens, OtpService otp,
@@ -137,6 +139,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
                        List<LanguageChangeListener> languageListeners, AdminSessionStore adminSessions,
                        SecurityLog securityLog, PrivacyVault vault, TeamAlerts teamAlerts,
                        PlayReviewNumber playReview, AccountMovedAlerts movedAlerts,
+                       SignInNumberSeen numberSeen,
                        @Value("${app.auth.refresh-grace-seconds:30}") long refreshGraceSeconds,
                        @Value("${app.auth.admin-code-hours:12}") long adminCodeHours) {
         if (refreshGraceSeconds < 0 || refreshGraceSeconds > RETRY_GRACE.toSeconds()) {
@@ -154,6 +157,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         this.teamAlerts = teamAlerts;
         this.playReview = playReview;
         this.movedAlerts = movedAlerts;
+        this.numberSeen = numberSeen;
         this.adminCodeWindow = Duration.ofHours(adminCodeHours);
         this.phoneListeners = phoneListeners;
         this.editUnlocks = editUnlocks;
@@ -610,6 +614,12 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         return saved;
     }
 
+    /** In the email about a changed number, when customers see it on his salon's page (SignInNumberSeen). */
+    static String customersSee(boolean seen) {
+        return seen ? "\n\nCustomers see your new number on your salon's page too. To show another one, open the Clozest Partner app: "
+                + "Salon → Number to call." : "";
+    }
+
     // ---------------- account recovery (lost phone number) ----------------
 
     /**
@@ -651,6 +661,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         otp.consume(OtpPurpose.RECOVER_EMAIL, address);
         otp.consume(OtpPurpose.RECOVER_PHONE, newPhone);
         String[] oldPhone = new String[1];
+        boolean[] seen = new boolean[1];
         AuthTokens tokens = tx.execute(status -> {
             UUID userId = users.findIdByVerifiedEmail(address)
                     .orElseThrow(() -> ApiException.badRequest("RECOVERY_FAILED", "These details don't match an account"));
@@ -686,6 +697,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
             if (!oldPhone[0].equals(newPhone)) {
                 movedAlerts.moved(userId, newPhone.substring(6), null);   // no sign-in of the account moves it
+                seen[0] = numberSeen.changed(userId);
             }
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
@@ -701,8 +713,8 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         }
         background.runAlways("account-moved email", () -> email.send(address, "Your Clozest account moved to a new phone",
                 "Your account now uses the phone number ending " + ending + ". Every other device was signed out."
-                        + "\n\nIf this wasn't you, contact Clozest support immediately."));
-        return tokens;
+                        + customersSee(seen[0]) + "\n\nIf this wasn't you, contact Clozest support immediately."));
+        return tokens.moved(seen[0]);
     }
 
     public User me(UUID userId) {
@@ -861,6 +873,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         otp.check(expected.purpose(), expected.target(), secondCode, ip);
         String[] oldPhone = new String[1];
         String[] address = new String[1];
+        boolean[] seen = new boolean[1];
         AuthTokens tokens = tx.execute(status -> {
             // Others' screens (a salon's customer details) are told before the row lock (PersonDetailsListener)
             detailsListeners.forEach(l -> l.detailsChanging(userId));
@@ -893,6 +906,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
             movedAlerts.moved(userId, newPhone.substring(6),
                     sessionId == null ? null : tokenStore.sessionStarted(userId, sessionId).orElse(null));
+            seen[0] = numberSeen.changed(userId);
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
             revocations.revokeAll(userId);
@@ -911,9 +925,9 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             background.runAlways("phone-changed email", () -> email.send(to,
                     "Your Clozest account moved to a new phone",
                     "Your account now uses the phone number ending " + ending + ". Every other device was signed out."
-                            + "\n\nIf this wasn't you, contact Clozest support immediately."));
+                            + customersSee(seen[0]) + "\n\nIf this wasn't you, contact Clozest support immediately."));
         }
-        return tokens;
+        return tokens.moved(seen[0]);
     }
 
     /** Which second code this account needs for this move, and its key. */
@@ -961,6 +975,53 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             otp.verify(OtpPurpose.EDIT_UNLOCK, user.getPhone(), code, ip);
         }
         return editUnlocks.unlock(userId);
+    }
+
+    // ---------------- another number that is theirs too (a salon's, for its customers) ----------------
+
+    @Override
+    public String mobile(String typed) {
+        return PhoneNumbers.normalize(typed);
+    }
+
+    /** At most this many codes a day to other numbers for one account, whatever number they go to. */
+    static final int NUMBER_CODES_PER_ACCOUNT_PER_DAY = 5;
+    /** And so many to one number, whoever asks: with ten accounts somebody would send a stranger fifty. */
+    static final int NUMBER_CODES_TO_ONE_PER_DAY = 5;
+
+    /** A test account in test mode, and the Play review account: no SMS, as for their other codes. */
+    @Override
+    public void send(UUID userId, String mobile, String ip) {
+        User user = me(userId);
+        limitSends(ip);
+        if (testMode.acceptsAnyCode(user.getPhone()) || playReview.keepsSignedIn(user)) {
+            return;
+        }
+        String dayKey = "number-codes-user:" + userId;
+        if (!limits.tryHit(dayKey, NUMBER_CODES_PER_ACCOUNT_PER_DAY, Duration.ofHours(24))) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_CODES", "Too many codes today. Try again later, or use the "
+                    + "number you sign in with for now.").retryAfter(limits.secondsLeft(dayKey));
+        }
+        String numberKey = "number-codes-to:" + mobile;
+        if (!limits.tryHit(numberKey, NUMBER_CODES_TO_ONE_PER_DAY, Duration.ofHours(24))) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_CODES", "Too many codes today. Try again later, or use the "
+                    + "number you sign in with for now.").retryAfter(limits.secondsLeft(numberKey));
+        }
+        SmsBudget.To to = SmsBudget.To.recovery(mobile);   // a number new to us: counted as new
+        smsBudget.requireRoom(to);
+        String code = otp.issue(OtpPurpose.PUBLIC_NUMBER, userId + ":" + mobile, ip);
+        sendSms(to, () -> sms.sendOtp(mobile, code));
+    }
+
+    @Override
+    public void verify(UUID userId, String mobile, String code, String ip) {
+        User user = me(userId);
+        limitVerifies(ip);
+        if (playReview.keepsSignedIn(user)) {
+            playReview.check(code);
+        } else if (!testCodeAccepted(user.getPhone(), code)) {
+            otp.verify(OtpPurpose.PUBLIC_NUMBER, userId + ":" + mobile, code, ip);
+        }
     }
 
     // ---------------- the admin website's email step ----------------
@@ -1276,7 +1337,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         tokenStore.insert(refreshId, user.getId(), Hashing.sha256Hex(refresh), trimDevice(device), now,
                 refreshExpires, sessionId);
         return new AuthTokens(access.token(), access.expiresAt(), refresh, refreshExpires, user, newUser,
-                user.isAdmin() && !adminNow);
+                user.isAdmin() && !adminNow, null);
     }
 
     /**

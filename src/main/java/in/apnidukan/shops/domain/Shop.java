@@ -2,6 +2,7 @@ package in.apnidukan.shops.domain;
 
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.SalonLevel;
+import in.apnidukan.common.context.ShopDirectory;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -351,6 +352,23 @@ public class Shop {
         this.updatedAt = now;
     }
 
+    /** Its level, or the one the owner asked for, is a brand's. */
+    public boolean salonHasBrandLevel() {
+        return salonLevel() != null && level.isBrand() || salonLevelRequested() != null;
+    }
+
+    /** The owner says it is of no brand (any more). A level of before price groups that is no brand's stays, for older apps. */
+    public void noBrand(Instant now) {
+        if (level != null && level.isBrand()) {
+            this.level = null;
+        }
+        this.levelRequested = null;
+        this.brandName = null;
+        this.branchName = null;
+        this.brandId = null;
+        this.updatedAt = now;
+    }
+
     /** Our team links it to a brand (null: to none). */
     public void linkBrand(UUID brandId, Instant now) {
         this.brandId = brandId;
@@ -359,7 +377,13 @@ public class Shop {
 
     /** The front photo customers see: the newest one a person approved; a kirana's is its photo, as before. */
     public UUID customerPhotoFileId() {
-        return type == ShopType.SALON && shownPhotoFileId != null ? shownPhotoFileId : shopPhotoFileId;
+        UUID photo = type == ShopType.SALON && shownPhotoFileId != null ? shownPhotoFileId : shopPhotoFileId;
+        return ShopDirectory.NO_PHOTO.equals(photo) ? null : photo;
+    }
+
+    /** Our team took the one customers saw off: none, until a person approves the next. */
+    public void showNoPhoto() {
+        this.shownPhotoFileId = ShopDirectory.NO_PHOTO;
     }
 
     /** Customers see this front photo from now on, whatever the owner adds. */

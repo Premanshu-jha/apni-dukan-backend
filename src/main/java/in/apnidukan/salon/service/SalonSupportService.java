@@ -46,6 +46,7 @@ public class SalonSupportService {
     private final in.apnidukan.salon.repo.SupportLog log;
     private final in.apnidukan.salon.repo.LoyaltyStore loyalty;
     private final Clock clock;
+    private final SalonNotices notices;
     /** H3 and M7: the super admins are emailed when one person looks up or deletes many walk-in numbers. */
     private final in.apnidukan.common.notify.SecurityAlerts alerts;
 
@@ -66,10 +67,11 @@ public class SalonSupportService {
                                in.apnidukan.salon.repo.BirthdayStore birthdays,
                                in.apnidukan.salon.repo.WalkInWhatsAppStore messages, RateLimiter limits,
                                in.apnidukan.salon.repo.SupportLog log,
-                               in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock,
+                               in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock, SalonNotices notices,
                                in.apnidukan.common.notify.SecurityAlerts alerts,
                                in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.alerts = alerts;
+        this.notices = notices;
         this.numbers = numbers;
         this.loyalty = loyalty;
         this.limits = limits;
@@ -116,7 +118,7 @@ public class SalonSupportService {
         return new CustomerStrikes(customer, until.orElse(null), list);
     }
 
-    /** Takes back the strike from this booking. 404 STRIKE_NOT_FOUND if it has none. */
+    /** Takes back the strike from this booking, and tells its customer. 404 STRIKE_NOT_FOUND if it has none. */
     @Transactional
     public void removeStrike(UUID adminId, UUID appointmentId, String reasonInput) {
         requireAdmin(adminId);
@@ -124,7 +126,10 @@ public class SalonSupportService {
         if (!strikes.remove(appointmentId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "STRIKE_NOT_FOUND", "This booking has no strike.");
         }
-        appointments.event(appointmentId, clock.instant(), adminId, "STRIKE_REMOVED", reason);
+        Instant now = clock.instant();
+        appointments.event(appointmentId, now, adminId, "STRIKE_REMOVED", reason);
+        appointments.find(appointmentId).filter(a -> a.customerId() != null).ifPresent(a -> shops.find(a.shopId()).ifPresent(salon ->
+                notices.strikeRemoved(a, salon, now)));
     }
 
     /**

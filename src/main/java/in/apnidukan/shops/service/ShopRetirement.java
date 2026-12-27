@@ -84,13 +84,15 @@ public class ShopRetirement {
             return;
         }
         Map<String, Object> data = new LinkedHashMap<>(before != null ? before : snapshot(shop));
+        java.util.Set<java.util.UUID> kept = new java.util.HashSet<>();
         for (ShopChangeListener l : listeners) {
             data.putAll(l.retiring(shop.getId(), now));
+            kept.addAll(l.keptFiles(shop.getId()));
         }
         shop.retirePersonalData(now);
         shops.saveAndFlush(shop);   // its file columns cleared before the files go
         photos.forgetAll(shop.getId());
-        data.put("files", files.retireProfileFiles(shop.getId()));
+        data.put("files", files.retireProfileFiles(shop.getId(), kept));
         data.putAll(store.others(shop.getId()));
         vault.keep(PrivacyVault.Subject.SHOP, shop.getId().toString(), REASON, data, now);
         store.wipeHistory(shop.getId(), Shop.REMOVED);

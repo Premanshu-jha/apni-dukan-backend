@@ -30,7 +30,7 @@ final class TicketEmails {
             "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other",
             "manualAck", "manualAckCall", "addedSubject", "added", "movedSubject", "moved", "reopenedSubject",
             "reopened", "repliesApp", "repliesEmail", "appCustomer", "appPartner",
-            "wroteDown");
+            "wroteDown", "autoAck", "manualAckUnproven");
 
     private TicketEmails() {
     }
@@ -46,6 +46,16 @@ final class TicketEmails {
                 .format(dueBy);
         return text(l, "manualAck", Map.of("ticket", t.label(), "due", due))
                 + copy(text(l, "yourMessage", Map.of()), message);
+    }
+
+    /**
+     * The same to an address that isn't proven: whoever has it may never have written to us. So the number and the day, and "Did you write to
+     * us?", but not a word of what came: else anybody could have us send his words, with our name under them, to a stranger. The copy goes
+     * once they said yes.
+     */
+    static String manualAckUnproven(Ticket t, Instant dueBy, Language language) {
+        Language l = usable(language);
+        return text(l, "manualAckUnproven", Map.of("ticket", t.label(), "due", day(dueBy, l)));
     }
 
     /**
@@ -92,6 +102,50 @@ final class TicketEmails {
                 + text(l, "signature", Map.of());
     }
 
+    /**
+     * The automatic reply to a new email: the ticket's number and the day, and a copy of all we keep of what they wrote (the E-Commerce Rules ask for one).
+     * The copy only when the address is proven to be the sender's: anybody can put any address in an email, and would have us send their words
+     * to a stranger. Never the subject or the name they gave, and no link in it can be tapped.
+     * @param message what they wrote; null when the address isn't proven: then a reply to this email doesn't go into the ticket either
+     */
+    static String autoBody(Ticket t, Instant dueBy, String message, Language language) {
+        Language l = usable(language);
+        return text(l, "hi", Map.of()) + "\n\n" + text(l, "autoAck", Map.of("ticket", t.label(), "due", day(dueBy, l))) + "\n\n"
+                + (message == null ? "" : text(l, "addMore", Map.of("ticket", t.label())) + "\n\n")
+                + text(l, "signature", Map.of())
+                + (message == null ? "" : "\n\n" + text(l, "yourMessage", Map.of()) + "\n" + quoted(unlinked(shortened(message, COPY))));
+    }
+
+    /**
+     * How much of a new email its automatic reply gives back: all that a ticket keeps of one. With the quote marks and the broken links the
+     * whole email stays under 50,000 letters, far below what the mail services take.
+     */
+    static final int COPY = InboundEmail.MAX_TEXT;
+    private static final java.util.regex.Pattern DOT_IN_NAME = java.util.regex.Pattern.compile("(?<=[\\p{L}\\p{M}\\p{N}_-])\\.(?=[\\p{L}\\p{N}])");
+
+    /** Mail programs make a link of anything that looks like an address: "www[.]x[.]com", "https[:]//x". Numbers like 3.5 stay. */
+    static String unlinked(String text) {
+        String t = text.replace("://", "[:]//").replaceAll("(?i)\\b(mailto|tel|sms):(?=\\S)", "$1[:]").replace("@", "[at]");
+        return DOT_IN_NAME.matcher(t).replaceAll(m -> Character.isDigit(t.charAt(m.start() - 1)) && Character.isDigit(t.charAt(m.end()))
+                && !partOfAddress(t, m.start()) ? "." : "[.]");
+    }
+
+    /** "3.5" is a number; "1.2.3.4" may be opened: a digit group with another dot beside it. Looks no further than that dot: a text may be all dots. */
+    private static boolean partOfAddress(String t, int dot) {
+        int from = dot - 1;
+        while (from >= 0 && Character.isDigit(t.charAt(from))) {
+            from--;
+        }
+        if (from >= 0 && t.charAt(from) == '.') {
+            return true;
+        }
+        int to = dot + 1;
+        while (to < t.length() && Character.isDigit(t.charAt(to))) {
+            to++;
+        }
+        return to + 1 < t.length() && t.charAt(to) == '.' && Character.isLetterOrDigit(t.charAt(to + 1));
+    }
+
     /** All of a message, each line quoted. */
     private static String quoted(String message) {
         return message.replaceAll("(?m)^", "> ");
@@ -99,10 +153,14 @@ final class TicketEmails {
 
     /** Its first QUOTE letters, never half of one that takes two. */
     static String shortened(String message) {
-        if (message.length() <= QUOTE) {
+        return shortened(message, QUOTE);
+    }
+
+    private static String shortened(String message, int most) {
+        if (message.length() <= most) {
             return message;
         }
-        int end = Character.isHighSurrogate(message.charAt(QUOTE - 1)) ? QUOTE - 1 : QUOTE;
+        int end = Character.isHighSurrogate(message.charAt(most - 1)) ? most - 1 : most;
         return message.substring(0, end) + "…";
     }
 

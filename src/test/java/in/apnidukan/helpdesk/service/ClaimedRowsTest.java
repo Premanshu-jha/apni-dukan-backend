@@ -42,7 +42,7 @@ class ClaimedRowsTest {
     // ---------------- ticket emails ----------------
 
     private static TicketStore.Outgoing email(UUID id) {
-        return new TicketStore.Outgoing(id, TICKET, id + "@test.in", "Subject", "Body", 1);
+        return new TicketStore.Outgoing(id, TICKET, id + "@test.in", "Subject", "Body", 1, false);
     }
 
     @Test
@@ -58,7 +58,7 @@ class ClaimedRowsTest {
         assertThat(job.sendAll(List.of(email(one), email(two), email(three)))).isEqualTo(2);
         verify(store).markSent(eq(one), any());
         verify(store).markSent(eq(three), any());
-        verify(emails).send(eq(three.toString()), anyString(), anyString(), anyString(), anyString());
+        verify(emails).send(eq(three.toString()), anyString(), anyString(), anyString(), anyString(), eq(false));
         verify(store, never()).releaseEmails(any());
     }
 
@@ -71,12 +71,12 @@ class ClaimedRowsTest {
         UUID two = UUID.randomUUID();
         UUID three = UUID.randomUUID();
         doThrow(new AssertionError("stopped")).when(emails)
-                .send(eq(two.toString()), anyString(), anyString(), anyString(), anyString());
+                .send(eq(two.toString()), anyString(), anyString(), anyString(), anyString(), eq(false));
 
         assertThatThrownBy(() -> job.sendAll(List.of(email(one), email(two), email(three))))
                 .isInstanceOf(AssertionError.class);
         verify(store).markSent(eq(one), any());
-        verify(emails, never()).send(eq(three.toString()), anyString(), anyString(), anyString(), anyString());
+        verify(emails, never()).send(eq(three.toString()), anyString(), anyString(), anyString(), anyString(), eq(false));
         verify(store).releaseEmails(List.of(three));
     }
 

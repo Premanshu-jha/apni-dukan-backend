@@ -52,10 +52,12 @@ class MySalonsRulesTest {
         assertThat(MySalons.state(current(null, NOW), NOW)).isEqualTo(SavedState.NOT_TAKING_BOOKINGS);
         assertThat(MySalons.state(current(later, before), NOW)).isEqualTo(SavedState.NOT_TAKING_BOOKINGS);
         assertThat(MySalons.state(null, NOW)).isEqualTo(SavedState.BOOKABLE);
+        assertThat(MySalons.state(new SalonSetups.Current(null, later, UUID.randomUUID(), 1, null, true), NOW))
+                .as("no number customers can call: the end of the pause changes nothing").isEqualTo(SavedState.NOT_TAKING_BOOKINGS);
     }
 
     private static SalonSetups.Current current(Instant pausedUntil, Instant bookableUntil) {
-        return new SalonSetups.Current(null, pausedUntil, UUID.randomUUID(), 1, bookableUntil);
+        return new SalonSetups.Current(null, pausedUntil, UUID.randomUUID(), 1, bookableUntil, false);
     }
 
     @Test

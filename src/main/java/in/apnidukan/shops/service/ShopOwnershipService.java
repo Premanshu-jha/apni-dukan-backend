@@ -384,6 +384,7 @@ public class ShopOwnershipService implements TestAccountShops, in.apnidukan.comm
     public ShopResponse accept(UUID userId, UUID handoverId) {
         Handover asked = addressedTo(userId, handoverId);
         assignments.lockForAssignment();   // before any row: taking the shop over may take it from them (memberJoined)
+        listeners.forEach(l -> l.memberLeaving(asked.shopId()));
         Shop shop = shops.lockById(asked.shopId()).orElseThrow();   // the shop's row first, as every step here
         // Then their membership (if any), then their own row: the order leaving and account deletion take them in
         members.lockByUserId(userId);

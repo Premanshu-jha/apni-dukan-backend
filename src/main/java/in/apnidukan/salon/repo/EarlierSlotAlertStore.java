@@ -81,10 +81,16 @@ public class EarlierSlotAlertStore {
      * A booking that asked for the alert, as the offer needs it.
      * @param offeredStart  the start offered to it last, or null
      * @param wantedStaffId the barber the customer wants: the one they asked for, or the one they said they keep; null:
-     *                      any barber
+     *                      any barber (or, unanswered, whom they asked for isn't there any more)
+     * @param unanswered    the salon changed the person and they haven't said what they want (Appointment.barberChanged): only a time with whom
+     *                      they asked for, or with a woman when they chose one, is offered
      */
     public record Candidate(UUID id, UUID customerId, UUID staffId, Instant startsAt, Instant endsAt,
-                            Instant offeredStart, UUID wantedStaffId) {
+                            Instant offeredStart, UUID wantedStaffId, boolean unanswered, boolean womanChosen) {
+
+        public Candidate(UUID id, UUID customerId, UUID staffId, Instant startsAt, Instant endsAt, Instant offeredStart, UUID wantedStaffId) {
+            this(id, customerId, staffId, startsAt, endsAt, offeredStart, wantedStaffId, false, false);
+        }
 
         public Interval time() {
             return new Interval(startsAt, endsAt);
@@ -99,14 +105,16 @@ public class EarlierSlotAlertStore {
      */
     public List<Candidate> candidates(UUID shopId, Instant after, Instant from, Instant to, UUID except, int limit) {
         return jdbc.query("SELECT a.id, a.customer_id, a.staff_id, a.starts_at, a.ends_at, e.offered_start, "
-                        + "CASE WHEN a.barber_kept_id = a.staff_id THEN a.staff_id ELSE a.requested_staff_id END "
+                        + "CASE WHEN a.barber_kept_id = a.staff_id THEN a.staff_id WHEN a.asked_name IS NULL THEN a.requested_staff_id END, "
+                        + "COALESCE((a.requested_staff_id <> a.staff_id OR a.asked_name IS NOT NULL) "
+                        + "AND a.barber_kept_id IS DISTINCT FROM a.staff_id, false), a.woman_chosen "
                         + "FROM earlier_slot_alerts e JOIN appointments a ON a.id = e.appointment_id "
                         + "WHERE e.shop_id = ? AND e.starts_at > ? AND e.starts_at >= ? AND e.starts_at < ? "
                         + "AND e.appointment_id <> ? AND a.status = 'CONFIRMED' AND a.kind = 'BOOKING' "
                         + "AND a.starts_at = e.starts_at ORDER BY e.starts_at, e.appointment_id LIMIT ?",
                 (rs, i) -> new Candidate(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
                         rs.getObject(3, UUID.class), instant(rs, 4), instant(rs, 5), instant(rs, 6),
-                        rs.getObject(7, UUID.class)),
+                        rs.getObject(7, UUID.class), rs.getBoolean(8), rs.getBoolean(9)),
                 shopId, AppointmentStore.at(after), AppointmentStore.at(from), AppointmentStore.at(to),
                 except, limit);
     }

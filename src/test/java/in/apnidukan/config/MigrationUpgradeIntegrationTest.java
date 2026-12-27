@@ -3,13 +3,23 @@ package in.apnidukan.config;
 import in.apnidukan.support.TestContainers;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.migration.BaseJavaMigration;
+import org.flywaydb.core.api.migration.Context;
+import org.flywaydb.core.api.migration.JavaMigration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.util.FileSystemUtils;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -621,6 +631,70 @@ class MigrationUpgradeIntegrationTest {
         } finally {
             admin.execute("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)");
         }
+    }
+
+    /** What the version before this round's main (b46b998e) has of the repeatable migrations; its data isn't needed here. */
+    public static class R__India_places extends BaseJavaMigration {
+        @Override
+        public Integer getChecksum() {
+            return 1;
+        }
+
+        @Override
+        public void migrate(Context context) {
+            // the older version loads its own files again
+        }
+    }
+
+    /** A repeatable migration the older version doesn't know. */
+    public static class R__Of_a_newer_version extends R__India_places {
+    }
+
+    /**
+     * Siddharth's S5: main is reverted after this round went out, and the Migrate job (or a server that migrates at its start) runs the
+     * older version on the newer database. Newer numbers are left alone; an unknown repeatable migration would be refused, so there is none.
+     */
+    @Test
+    void theVersionBeforeStillMigratesADatabaseOfThisOne() throws Exception {
+        String name = "upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        JdbcTemplate admin = new JdbcTemplate(new DriverManagerDataSource(TestContainers.jdbcUrl(),
+                TestContainers.DB_USER, TestContainers.DB_PASSWORD));
+        admin.execute("CREATE DATABASE " + name);
+        DriverManagerDataSource ds = new DriverManagerDataSource(TestContainers.jdbcUrl().replaceAll("/[^/]+$", "/" + name),
+                TestContainers.DB_USER, TestContainers.DB_PASSWORD);
+        Path files = Files.createTempDirectory("older-version");
+        try {
+            for (Resource sql : new PathMatchingResourcePatternResolver().getResources("classpath:db/migration/V*.sql")) {
+                String file = sql.getFilename();
+                if (Integer.parseInt(file.substring(1, file.indexOf("__"))) <= 297) {
+                    Files.write(files.resolve(file), sql.getContentAsByteArray());
+                }
+            }
+            flyway(ds, MigrationVersion.LATEST).migrate();
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM city_pincodes", Integer.class)).as("filled").isGreaterThan(19_000);
+            assertThat(jdbc.queryForList("SELECT script FROM flyway_schema_history WHERE version IS NULL", String.class))
+                    .as("what older versions know").containsExactly("db.migration.R__India_places");
+
+            older(ds, files).migrate();
+            flyway(ds, MigrationVersion.LATEST).migrate();   // and forward again
+
+            older(ds, files, new R__Of_a_newer_version()).migrate();
+            assertThatThrownBy(() -> older(ds, files).migrate()).as("why there must be none of its own")
+                    .isInstanceOf(org.flywaydb.core.api.FlywayException.class).hasMessageContaining("not resolved locally");
+        } finally {
+            admin.execute("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)");
+            FileSystemUtils.deleteRecursively(files);
+        }
+    }
+
+    private static Flyway older(DriverManagerDataSource ds, Path files, BaseJavaMigration... more) {
+        List<JavaMigration> repeatable = new ArrayList<>(List.of(more));
+        repeatable.add(new R__India_places());
+        return Flyway.configure().dataSource(ds).locations("filesystem:" + files).javaMigrations(repeatable.toArray(JavaMigration[]::new))
+                .mixed(true).initSql("SET statement_timeout = 0")
+                .configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
+                .load();
     }
 
     /** As the app runs Flyway (application.properties): mixed files, no transactional lock, no statement limit. */

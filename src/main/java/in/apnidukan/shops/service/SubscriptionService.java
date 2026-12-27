@@ -1,5 +1,6 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.common.context.OnlineBookings;
 import in.apnidukan.common.context.RazorpayEvents;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.notify.IndianRupees;
@@ -207,7 +208,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                                @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}")
                                String logoUrl, java.util.List<RazorpayEvents> otherEvents, PaymentLedger ledger,
                                PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck,
-                               PaymentFollowUps followUps) {
+                               PaymentFollowUps followUps, OnlineBookings onlineBookings) {
+        this.onlineBookings = onlineBookings;
         this.planCheck = planCheck;
         this.followUps = followUps;
         this.catalog = catalog;
@@ -226,6 +228,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
         this.clock = clock;
         this.logoUrl = logoUrl;
     }
+
+    private final OnlineBookings onlineBookings;
 
     /** Tanvi's P8: where the calls to Razorpay and Google after a commit go (in the background). */
     private final PaymentFollowUps followUps;
@@ -914,13 +918,24 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
     }
 
-    /** "₹999 received… (Clozest Grow). Paid up to …" to the owner. */
+    /**
+     * "₹999 received… (Clozest Grow). Paid up to …" to the owner, and what customers can do now: a salon that takes no online bookings for
+     * another reason than money isn't opened by paying, so the receipt says what is missing, never that it can be booked.
+     */
     private void tellPaid(Row row, Instant paidUntil, String planName, int rupees, Instant now) {
         Plan plan = Plan.of(planName).orElseGet(() -> messagePlan(row));
-        tell(row.shopId(), "SUBSCRIPTION_PAID", "Payment received",
+        OnlineBookings.State bookings = onlineBookings.of(row.shopId());
+        String next = switch (bookings) {
+            case ON -> "Customers can find and book it.";
+            case NO_NUMBER -> "Choose a number customers can call, then they can find and book you.";
+            case OUR_CALL -> "Our team calls your landline once, then customers can find and book you.";
+            case PAUSED -> "Your online bookings are paused. Start them again, then customers can book you.";
+            case NOT_LIVE -> "Customers can't book it online yet. Your app shows what is missing.";
+        };
+        tell(row.shopId(), "SUBSCRIPTION_PAID", bookings == OnlineBookings.State.NO_NUMBER ? "/setup/number" : PAY_URL, "Payment received",
                 "₹" + IndianRupees.format(rupees) + " received for your salon (" + PlanChanges.label(plan)
-                        + "). Paid up to " + day(paidUntil) + ". Customers can find and book it.", now,
-                text("SUBSCRIPTION_PAID", plan, Map.of("price", IndianRupees.format(rupees), "day",
+                        + "). Paid up to " + day(paidUntil) + ". " + next, now,
+                text(bookings == OnlineBookings.State.ON ? "SUBSCRIPTION_PAID" : "SUBSCRIPTION_PAID_" + bookings.name(), plan, Map.of("price", IndianRupees.format(rupees), "day",
                         dayValue(paidUntil))));
     }
 

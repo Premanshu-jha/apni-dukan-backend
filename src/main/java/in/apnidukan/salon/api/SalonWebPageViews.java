@@ -1,13 +1,16 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.salon.api.BookingResponses.BrandShown;
+import in.apnidukan.salon.api.BookingResponses.KnownForService;
+import in.apnidukan.salon.api.BookingResponses.Says;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.domain.CardLine;
+import in.apnidukan.salon.domain.GoodToKnow;
 import in.apnidukan.salon.domain.RatingTag;
 import in.apnidukan.salon.domain.RegistrationKind;
-import in.apnidukan.salon.domain.SocialLink;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -16,7 +19,8 @@ import java.util.UUID;
 
 /**
  * What the salon web page shows of one salon. Anybody with the link reads it: only what the salon tells everyone. Never the
- * people who work there, a phone number, how full a day is or anything about a customer. Dates are India dates, "HH:mm" India
+ * people who work there, what one of them is best at or that one is a woman, how full a day is or anything about a customer. A phone
+ * number only when its owner chose it for everybody. Dates are India dates, "HH:mm" India
  * time ("24:00": midnight).
  */
 public final class SalonWebPageViews {
@@ -33,16 +37,16 @@ public final class SalonWebPageViews {
      * @param registration      which paper the business has, never null
      * @param frontPhotoUrl     its front photo, a link that doesn't run out; null: none (yet). A photo the owner said was made
      *                          with AI is in none of these three: then the next one is here
-     * @param insidePhotoUrls   as frontPhotoUrl, at most 6, in order
+     * @param insidePhotoUrls   as frontPhotoUrl, at most 3, in order
      * @param previewPhotoUrl   the picture for a link's preview; null: none may be used
      * @param card              the salon's own card for the next visit, while it goes with its reminders; null: none
-     * @param link              the salon's video or page, with that card; null: none
+     * @param link              always null: the website of before V308 reads it
      * @param shopNumber        for the Play Store link only
      * @param day               only when a day or a service was asked for
      * @param keepSeconds       how long this answer may be kept
      * @param address           as the app shows it. This one, level, brand, praise and holidays are null until its owner agreed to the
      *                          policy that names them (SalonPageConsent)
-     * @param level             as on the app's cards; null: none
+     * @param level             null: none, or its owner agreed to the policy that has price groups instead (profile)
      * @param brand             null: none
      * @param praise            what customers ticked, most first; empty below 5 ratings: one person's word would show
      * @param week              Monday to Sunday; empty: it has no hours
@@ -51,14 +55,15 @@ public final class SalonWebPageViews {
      * @param bookableUntil     the last day it takes bookings for
      * @param timesBusy         free times were asked for, but too many are at this moment: day is null, the rest is right. Try
      *                          again in a few seconds
+     * @param profile           null until its owner agreed to the policy that says anybody can read it (PublicNumberConsent)
      */
     public record WebPage(UUID id, String name, String area, String city, SalonCategory category, WebRating rating,
                           WebHours hours, boolean takingBookings, Instant pausedUntil, String mapLink,
                           List<WebService> services, WebRegistration registration, String frontPhotoUrl,
-                          List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, SocialLink link,
+                          List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, String link,
                           long shopNumber, WebDay day, long keepSeconds, WebAddress address, SalonLevel level,
                           BrandShown brand, List<WebPraise> praise, List<WebWeekday> week, List<LocalDate> holidays,
-                          LocalDate today, LocalDate bookableUntil, boolean timesBusy) {
+                          LocalDate today, LocalDate bookableUntil, boolean timesBusy, WebProfile profile) {
 
         public WebPage {
             services = List.copyOf(services);
@@ -71,14 +76,36 @@ public final class SalonWebPageViews {
         public WebPage with(WebDay asked, long seconds) {
             return new WebPage(id, name, area, city, category, rating, hours, takingBookings, pausedUntil, mapLink, services,
                     registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, asked, seconds,
-                    address, level, brand, praise, week, holidays, today, bookableUntil, false);
+                    address, level, brand, praise, week, holidays, today, bookableUntil, false, profile);
         }
 
         public WebPage withoutTimes(long seconds) {
             return new WebPage(id, name, area, city, category, rating, hours, takingBookings, pausedUntil, mapLink, services,
                     registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, null, seconds,
-                    address, level, brand, praise, week, holidays, today, bookableUntil, true);
+                    address, level, brand, praise, week, holidays, today, bookableUntil, true, profile);
         }
+    }
+
+    /**
+     * What the salon says of itself, as on its page in the app.
+     * @param says        null: nothing
+     * @param knownFor    at most 3 of its services, in its order
+     * @param goodToKnow  WOMEN_STAFF says that a woman works there, never who
+     * @param workPhotos  in its order, at most 12, with links that don't run out; one whose copy isn't up yet is left out
+     * @param publicPhone the number its owner chose for everybody, as it is dialled; null: none
+     * @param landmark    what is near its door; null: none
+     */
+    public record WebProfile(Says says, List<KnownForService> knownFor, List<GoodToKnow> goodToKnow, List<WebWorkPhoto> workPhotos,
+                             String publicPhone, String landmark, PriceGroup priceGroup) {
+
+        public WebProfile {
+            knownFor = List.copyOf(knownFor);
+            goodToKnow = List.copyOf(goodToKnow);
+            workPhotos = List.copyOf(workPhotos);
+        }
+    }
+
+    public record WebWorkPhoto(UUID id, String url, String serviceName) {
     }
 
     /** @param line null: there is a phone number in it */

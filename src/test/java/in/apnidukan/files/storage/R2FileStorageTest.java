@@ -73,6 +73,12 @@ class R2FileStorageTest {
             String oursDownload = storage.signedLinkAt("tickets/u/f.bin", atD, Duration.ofMinutes(120),
                     "बिल quote 1.docx");
             assertThat(query(oursDownload)).isEqualTo(query(sdkDownload)).containsKey("response-content-disposition");
+
+            // One the browser may not keep, whatever the object says: storage is told so in the link, and it is signed with the rest
+            String unkept = storage.unkeptLinkAt("shops/s/work/f.jpg", at, Duration.ofMinutes(15), null);
+            String sdkUnkept = presigner.presignGetObject(p -> p.signatureDuration(Duration.ofMinutes(15)).getObjectRequest(g -> g.bucket("bucket")
+                    .key("shops/s/work/f.jpg").responseCacheControl("no-store"))).url().toString();
+            assertThat(query(unkept)).containsEntry("response-cache-control", "no-store").containsOnlyKeys(query(sdkUnkept).keySet());
         }
     }
 

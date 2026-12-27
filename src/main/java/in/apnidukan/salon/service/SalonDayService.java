@@ -28,6 +28,7 @@ import in.apnidukan.salon.api.BookingResponses.WalkInOption;
 import in.apnidukan.salon.api.BookingResponses.WalkInPrice;
 import in.apnidukan.salon.api.BookingResponses.WalkInPrices;
 import in.apnidukan.salon.api.BookingResponses.RewardPercent;
+import in.apnidukan.salon.api.CantFindViews.CantFindCard;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
@@ -38,6 +39,7 @@ import in.apnidukan.salon.domain.Availability.WalkInSlot;
 import in.apnidukan.salon.domain.BlockType;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.CancelReasonCode;
+import in.apnidukan.salon.domain.CantFindMessage;
 import in.apnidukan.salon.domain.DayCursor;
 import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.SalonOffer;
@@ -94,7 +96,7 @@ import static in.apnidukan.common.text.TextCleaner.clean;
 public class SalonDayService {
 
     /** A customer may arrive this late and is still served; No-show is allowed only after it. */
-    public static final Duration LATE_ALLOWANCE = Duration.ofMinutes(10);
+    public static final Duration LATE_ALLOWANCE = CantFindMessage.KEPT;
     /** Start is allowed from this long before the planned start. */
     static final Duration EARLY_START = Duration.ofMinutes(15);
     /** No-show can be undone at the salon until this long after the start; after that only support can. */
@@ -192,6 +194,7 @@ public class SalonDayService {
     private final Loyalty loyalty;
     /** A pause that ends early or is shortened: a waiting offer message goes sooner. */
     private final SalonOfferService offers;
+    private final CantFind cantFind;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
@@ -199,7 +202,9 @@ public class SalonDayService {
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
                            SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
                            WalkInWhatsApp whatsApp, in.apnidukan.salon.repo.BirthdayStore birthdays,
-                           SalonFeatures features, Loyalty loyalty, SalonOfferService offers, Clock clock) {
+                           SalonFeatures features, Loyalty loyalty, SalonOfferService offers, CantFind cantFind,
+                           Clock clock) {
+        this.cantFind = cantFind;
         this.offers = offers;
         this.loyalty = loyalty;
         this.customers = customers;
@@ -244,8 +249,9 @@ public class SalonDayService {
         Built built = wholeDay(c, day, now, versions.board(c.shopId()));
         // The answer changes by itself only when a waiting appointment's start passes (notStarted) and, for "today",
         // at midnight; until then the same tag stands
-        Instant validUntil = earliest(now, built.all().stream().filter(a -> a.status() == AppointmentStatus.CONFIRMED)
-                .map(Appointment::startsAt), date == null ? Availability.dayStart(day.plusDays(1)) : null);
+        Instant validUntil = earliest(now, java.util.stream.Stream.concat(built.all().stream()
+                .filter(a -> a.status() == AppointmentStatus.CONFIRMED).map(Appointment::startsAt),
+                java.util.stream.Stream.ofNullable(built.lost().changesAt())), date == null ? Availability.dayStart(day.plusDays(1)) : null);
         return new Tagged<>(built.view(), version.flatMap(v -> etags.tag(v, c, SalonEtags.DAY, dayParams(date),
                 validUntil)).orElse(null));
     }
@@ -276,7 +282,7 @@ public class SalonDayService {
         if (cursor.isPresent() && nothingSince(cursor.get(), board, now)) {
             // The counter unchanged and no waiting start passed: nothing at all changed, and nothing else is read
             return new DayView(day, null, c.staffId(), false, cursor(false, day, board, now,
-                    cursor.get().validUntil()), board.setupVersion(), List.of(), List.of(), c.walkIns());
+                    cursor.get().validUntil()), board.setupVersion(), List.of(), List.of(), c.walkIns(), null);
         }
         Instant dayFrom = Availability.dayStart(day);
         Instant dayTo = Availability.dayStart(day.plusDays(1));
@@ -294,9 +300,10 @@ public class SalonDayService {
             }
         }
         List<AppointmentView> views = changed.isEmpty() ? List.of() : views(c, List.copyOf(changed.values()));
-        Instant validUntil = appointments.nextChange(c.shopId(), now, dayFrom, dayTo, false).orElse(dayTo);
+        CantFind.Cards lost = lost(c, day, now);
+        Instant validUntil = first(appointments.nextChange(c.shopId(), now, dayFrom, dayTo, false).orElse(dayTo), lost.changesAt());
         return new DayView(day, null, c.staffId(), false, cursor(false, day, board, now, validUntil),
-                board.setupVersion(), views, delta.get().removed(), c.walkIns());
+                board.setupVersion(), views, delta.get().removed(), c.walkIns(), lost.cards());
     }
 
     /**
@@ -423,8 +430,16 @@ public class SalonDayService {
                 validUntil).text();
     }
 
-    /** A whole day board and the appointments on it. */
-    private record Built(DayView view, List<Appointment> all) {
+    /** A whole day board, the appointments on it, and who can't find the salon. */
+    private record Built(DayView view, List<Appointment> all, CantFind.Cards lost) {
+    }
+
+    private CantFind.Cards lost(Caller c, LocalDate day, Instant now) {
+        return day.equals(today(now)) ? cantFind.cards(c, Availability.dayStart(day), now) : CantFind.Cards.NONE;
+    }
+
+    private static Instant first(Instant one, Instant other) {
+        return other != null && other.isBefore(one) ? other : one;
     }
 
     private Built wholeDay(Caller c, LocalDate day, Instant now, SalonVersionStore.Board board) {
@@ -460,6 +475,8 @@ public class SalonDayService {
         Map<UUID, Integer> rewarded = loyalty.percents(services);   // loyalty lines' percent (Loyalty.percents)
         Map<UUID, String> requested = requestedNames(all);
         Map<UUID, CancelReasonCode> cancelled = appointments.cancelCodes(all, NO_SHOW_UNDONE);
+        // After the board's counters, so a change of it since then makes the next answer a full one
+        Set<UUID> women = setups.of(c.shopId()).page().women();
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
@@ -470,14 +487,15 @@ public class SalonDayService {
                             return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false)
                                     : v, requested);
                         })
-                        .toList()))
+                        .toList(), women.contains(b.getId())))
                 .toList();
         // Until when time alone can't change it: the first start still to come of a booking waiting on it
-        Instant validUntil = all.stream().filter(a -> a.status() == AppointmentStatus.CONFIRMED)
-                .map(Appointment::startsAt).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(to);
+        CantFind.Cards lost = lost(c, day, now);
+        Instant validUntil = first(all.stream().filter(a -> a.status() == AppointmentStatus.CONFIRMED)
+                .map(Appointment::startsAt).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(to), lost.changesAt());
         return new Built(new DayView(day, columns, c.staffId(), true, cursor(false, day, board, now, validUntil),
                 board.setupVersion(),
-                null, null, c.walkIns()), all);
+                null, null, c.walkIns(), lost.cards()), all, lost);
     }
 
     /** What the day screen's tag says about the request: the date asked for (none = today). */
@@ -941,13 +959,43 @@ public class SalonDayService {
         if (!appointments.close(a.id(), AppointmentStatus.NO_SHOW, null, now)) {
             throw changed();
         }
+        boolean letOff = false;
         if (a.isBooking()) {
-            // Dated at the booking's start, not when staff pressed the button (it may be pressed late)
-            strikes.add(a.customerId(), a.id(), StrikeKind.NO_SHOW, a.startsAt());
-            notices.noShow(a, salonCard(c.shopId()), now);
+            // Given to somebody else than the woman they chose, on the salon's word alone; or nobody answered that they can't find the
+            // salon: it doesn't count. Else dated at the booking's start, not when staff pressed the button (it may be pressed late)
+            letOff = !a.missNeverCounts() && !cantFind.letOff(List.of(a), now).isEmpty();
+            if (a.missNeverCounts()) {
+                notices.missedAfterGiven(List.of(a), this::salonCard, now);
+            } else if (letOff) {
+                notices.missedNotCounted(List.of(a), this::salonCard, now);
+            } else {
+                strikes.add(a.customerId(), a.id(), StrikeKind.NO_SHOW, a.startsAt());
+                notices.noShow(a, salonCard(c.shopId()), now);
+            }
         }
-        appointments.event(a.id(), now, c.userId(), "NO_SHOW", null);
+        appointments.event(a.id(), now, c.userId(), "NO_SHOW", a.missNeverCounts() ? NOT_COUNTED_GIVEN
+                : letOff ? NOT_COUNTED : null);
         return salonView(c, appointments.find(a.id()).orElseThrow());
+    }
+
+    /** The history's note for a missed booking without a strike. */
+    static final String NOT_COUNTED = "not counted: nobody answered 'I can't find the salon'";
+    static final String NOT_COUNTED_GIVEN = "not counted: chose a woman, and the salon gave it to someone else";
+
+    @Transactional
+    public void sawCantFind(UUID userId, UUID appointmentId) {
+        Caller c = access.caller(userId);
+        cantFind.seen(lockedFor(c, appointmentId), now());
+    }
+
+    @Transactional
+    public CantFindCard answerCantFind(UUID userId, UUID appointmentId, CantFindMessage.Answer answer) {
+        Caller c = access.caller(userId);
+        if (answer == CantFindMessage.Answer.WILL_CALL && !c.ownerOrHelper()) {
+            throw SalonAccess.notAllowed();   // he isn't shown the number
+        }
+        Appointment a = lockedFor(c, appointmentId);
+        return cantFind.answer(c, a, answer, now());
     }
 
     /** The reason stored then: installed customer apps compare it, so it never changes (BookingView.cancelReasonCode). */
@@ -972,6 +1020,9 @@ public class SalonDayService {
             throw changed();
         }
         boolean hadStrike = a.isBooking() && strikes.remove(a.id());
+        if (a.isBooking()) {
+            cantFind.giveBack(a);
+        }
         appointments.event(a.id(), now, c.userId(), "NO_SHOW_UNDONE", hadStrike ? "strike removed" : null);
         if (a.isBooking() && users.isActive(a.customerId())) {
             // The "Missed booking" message they got is taken back (not for an account deleted since)
@@ -1011,6 +1062,7 @@ public class SalonDayService {
             throw changed();   // can't happen under its lock
         }
         boolean hadStrike = strikes.remove(b.id());
+        cantFind.giveBack(b);
         appointments.event(b.id(), now, c.userId(), "CAME_LATE", hadStrike ? "strike removed" : null);
         if (users.isActive(b.customerId())) {
             notices.cameLate(b, salonCard(c.shopId()), now);
@@ -1034,11 +1086,20 @@ public class SalonDayService {
         appointments.eventAll(missed.stream().map(Appointment::id).toList(), now, null, "NO_SHOW", "automatic");
         // A booking from more than a day ago (left from before the automatic no-show existed, or the job was
         // stopped for a day) is closed quietly: no strike or message that late
-        List<Appointment> struck = missed.stream().filter(a -> a.isBooking() && a.startsAt().isAfter(recent))
-                .toList();
+        List<Appointment> told = missed.stream().filter(a -> a.isBooking() && a.startsAt().isAfter(recent)).toList();
+        List<Appointment> given = told.stream().filter(Appointment::missNeverCounts).toList();
+        Set<UUID> letOff = cantFind.letOff(told.stream().filter(a -> !a.missNeverCounts()).toList(), now);
+        List<Appointment> struck = told.stream().filter(a -> !letOff.contains(a.id()) && !a.missNeverCounts()).toList();
         strikes.addAll(struck, StrikeKind.NO_SHOW);
         Map<UUID, ShopCard> salons = new HashMap<>();   // once per salon in the batch
         notices.noShows(struck, shopId -> salons.computeIfAbsent(shopId, this::salonCard), now);
+        if (!given.isEmpty()) {
+            notices.missedAfterGiven(given, shopId -> salons.computeIfAbsent(shopId, this::salonCard), now);
+        }
+        if (!letOff.isEmpty()) {
+            notices.missedNotCounted(told.stream().filter(a -> letOff.contains(a.id())).toList(),
+                    shopId -> salons.computeIfAbsent(shopId, this::salonCard), now);
+        }
         return missed.size();
     }
 
@@ -1047,6 +1108,11 @@ public class SalonDayService {
      * a walk-in already in the chair (added to the wrong barber) continues with him from now for the rest of its time
      * (at least 5 minutes), keeping when it was first put in a chair. The
      * barbers it moved between are told (and the customer, for an online booking).
+     *
+     * <p>One whose customer chose a woman goes to a woman, or back to the one they asked for, as any other. To anybody else only when the
+     * salon says it asked and they agreed (409 ASK_CUSTOMER_FIRST; also for an app from before this, which can't say so): kept with who
+     * said it, and the customer is told in those words and may cancel until the start. Every way to somebody else ends here: a break, a
+     * closed day, switching somebody off refuse while bookings are in the way.
      */
     @Transactional
     public AppointmentView reassign(UUID userId, UUID appointmentId, Reassign in) {
@@ -1064,6 +1130,11 @@ public class SalonDayService {
         List<UUID> serviceIds = ids(appointments.services(List.of(a.id())).getOrDefault(a.id(), List.of()));
         if (calendar.barbersFor(setup, serviceIds).stream().noneMatch(b -> b.id().equals(target.id()))) {
             throw SalonCalendar.invalid("staffId", "this person doesn't do all of its services");
+        }
+        // Looked at under the booking's lock, as it is now: one taken back or hidden a moment ago is no woman any more
+        boolean askFirst = a.womanChosen() && !setup.woman(target) && !a.isWhomTheyAsked(target.id());
+        if (askFirst && !Boolean.TRUE.equals(in.customerSaidYes())) {
+            throw askFirst(target);
         }
         Instant now = now();
         Instant start = a.startsAt();
@@ -1085,15 +1156,27 @@ public class SalonDayService {
         if (!calendar.stillFits(c.shopId(), setup.version(), target.id(), serviceIds, new Interval(start, end))) {
             throw setupChanged();
         }
+        if (a.womanChosen() && !askFirst && !a.isWhomTheyAsked(target.id()) && !setups.of(c.shopId()).woman(target)) {
+            throw askFirst(target);   // her profile was given to somebody else a moment ago
+        }
         if (walkInInChair) {
             moveWalkInOrBusy(a, target, start, end, now);
         } else {
             moveOrBusy(a, target, start, end, now);
         }
         appointments.event(a.id(), now, c.userId(), "REASSIGNED", a.staffId() + " -> " + target.id());
+        if (askFirst) {
+            appointments.saidYes(a.id(), now);
+            appointments.event(a.id(), now, c.userId(), "CUSTOMER_SAID_YES", target.id().toString());
+        }
         Appointment moved = appointments.find(a.id()).orElseThrow();
         notices.reassigned(a, moved, salonCard(c.shopId()), c.userId(), now);
         return salonView(c, moved);
+    }
+
+    private static ApiException askFirst(SalonSetups.Barber target) {
+        return new ApiException(HttpStatus.CONFLICT, "ASK_CUSTOMER_FIRST", "This customer chose a woman. Ask them before you give the "
+                + "booking to " + target.name() + ". If your app doesn't ask you about it, update it first.");
     }
 
     /**

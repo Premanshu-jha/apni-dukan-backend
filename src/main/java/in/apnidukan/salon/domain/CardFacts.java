@@ -8,8 +8,13 @@ import java.util.Map;
  * What the AI reports of a card's picture and words. It only reports; {@link CardCheckRules} decides.
  * @param picture null when no picture was sent
  * @param words   null when no words were sent
+ * @param child   somebody in it is clearly a child; asked of a work photo only, where nobody under 18 may be. Never a reason by itself
  */
-public record CardFacts(Part picture, Part words) {
+public record CardFacts(Part picture, Part words, boolean child) {
+
+    public CardFacts(Part picture, Part words) {
+        this(picture, words, false);
+    }
 
     public enum Level {
         NO, MAYBE, YES

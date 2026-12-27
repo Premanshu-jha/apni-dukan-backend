@@ -226,7 +226,7 @@ public class EarlierSlotAlerts {
                     .map(EarlierSlotAlertStore.Held::time)
                     .toList();
             Optional<Instant> t = earliest(c, services.getOrDefault(c.id(), List.of()), barber.get(),
-                    setup.barbers(), days, freed, from, others);
+                    setup.barbers(), days, freed, from, others, setup.page().women());
             // The time offered to it last is no news: it doesn't take one of the MAX_OFFERS places
             if (t.isPresent() && !t.get().equals(c.offeredStart())) {
                 offers.add(new EarlierSlotAlertStore.Offer(c.id(), c.startsAt(), t.get()));
@@ -241,7 +241,7 @@ public class EarlierSlotAlerts {
             }
         }
         if (!told.isEmpty()) {
-            notices.earlierSlots(told, salon.get(), barber.get().name(), now);
+            notices.earlierSlots(told, salon.get(), barber.get(), now);
         }
         return told.size();
     }
@@ -258,24 +258,32 @@ public class EarlierSlotAlerts {
      * </ul>
      * A customer who asked for a barber is offered his freed time only, and whether the others were free doesn't
      * matter: it was no choice of theirs. Once he no longer works here, theirs counts as any other booking.
+     * <p>One who hasn't answered to a person the salon changed is offered only whom they asked for, or, having chosen a woman, a woman: never
+     * the new person, whom they haven't accepted. Is none of these there: nothing, until they answer.
      * Whether it was offered to them last time is decided when it is recorded (EarlierSlotAlertStore.recordOffers).
+     * @param women those customers see as women
      */
     static Optional<Instant> earliest(Candidate c, List<BookedService> services, SalonSetups.Barber freedBarber,
                                       List<SalonSetups.Barber> barbers, List<BarberDay> days, Interval freed,
-                                      Instant from, List<Interval> otherBookings) {
+                                      Instant from, List<Interval> otherBookings, Set<UUID> women) {
         List<UUID> serviceIds = SalonDayService.ids(services);
         if (services.isEmpty() || !freedBarber.serviceIds().containsAll(serviceIds)) {
             return Optional.empty();
         }
-        boolean wantsOne = c.wantedStaffId() != null
+        boolean wanted = freedBarber.id().equals(c.wantedStaffId());
+        boolean aWomanDoes = c.unanswered() && c.womanChosen();
+        if (c.unanswered() && !wanted && !(aWomanDoes && women.contains(freedBarber.id()))) {
+            return Optional.empty();
+        }
+        boolean wantsOne = c.unanswered() ? wanted : c.wantedStaffId() != null
                 && barbers.stream().anyMatch(b -> b.id().equals(c.wantedStaffId()));
-        if (wantsOne && !freedBarber.id().equals(c.wantedStaffId())) {
+        if (wantsOne && !wanted) {
             return Optional.empty();
         }
         Duration length = SalonCalendar.length(services);
         Set<UUID> doTheServices = new HashSet<>();
         for (SalonSetups.Barber b : barbers) {
-            if (b.serviceIds().containsAll(serviceIds)) {
+            if (b.serviceIds().containsAll(serviceIds) && (!aWomanDoes || women.contains(b.id()) || b.id().equals(c.wantedStaffId()))) {
                 doTheServices.add(b.id());
             }
         }

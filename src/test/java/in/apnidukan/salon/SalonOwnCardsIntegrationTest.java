@@ -163,7 +163,8 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(mine, "canChoose")).isEqualTo(true);
         assertThat(((List<?>) field(mine, "cards")).stream().map(c -> field(c, "kind") + " " + field(c, "state") + " "
                 + field(c, "card") + " " + field(c, "last30Days"))).containsExactly("NEXT_VISIT NONE null null",
-                "BIRTHDAY NONE null null", "NEW_PEOPLE NONE null null");
+                "BIRTHDAY NONE null null");
+        assertThat(field(mine, "prices")).as("installed apps read it").isEqualTo(List.of());
         assertThat(((List<?>) field(mine, "photos")).stream().map(p -> field(p, "fileId") + " " + field(p, "front")))
                 .as("not the one our team hasn't looked at: " + waiting).containsExactly(front + " true", inside + " false");
         assertThat(field(mine, "salonKind")).isEqualTo("MEN");
@@ -185,7 +186,7 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(c, "photoUrl").toString()).startsWith("http");
         assertThat(field(c, "madeWithAi")).isEqualTo(false);
         assertThat(field(c, "showPhone")).isEqualTo(true);
-        assertThat(field(c, "link")).isEqualTo(Map.of("site", "YOUTUBE", "page", "VIDEO", "url", VIDEO));
+        assertThat(field(c, "link")).isNull();
         assertThat(field(saved, "last30Days").toString()).contains("shownTo={count=null, fewerThan5=true}");
 
         CLOCK.advance(Duration.ofDays(1));
@@ -216,10 +217,8 @@ class SalonOwnCardsIntegrationTest {
         for (int design : new int[] {-1, 6, 10, 20, 70_000}) {
             refused("NEXT_VISIT", with(poster(), "design", design), 400, "VALIDATION_FAILED", "design");
         }
-        refused("BIRTHDAY", map("design", 6, "line", "WARM", "link", VIDEO), 400, "VALIDATION_FAILED", "link");
         refused("BIRTHDAY", map("design", 6, "line", "WARM", "showPhone", true), 400, "VALIDATION_FAILED", "showPhone");
         refused("BIRTHDAY", map("design", 1, "line", "WARM"), 400, "VALIDATION_FAILED", "design");
-        refused("NEXT_VISIT", with(poster(), "link", "https://bit.ly/abc"), 400, "CARD_LINK", "reason");
         // Another salon's photo, one our team hasn't approved, and none at all
         UUID other = salonOf(person(), "Glow");
         for (UUID photo : List.of(photo(other, "INSIDE", true), photo(salon, "INSIDE", false), UUID.randomUUID())) {
@@ -256,17 +255,54 @@ class SalonOwnCardsIntegrationTest {
     }
 
     @Test
-    void theLinkIsReadBeforeSavingAndSaysWhyNot() {
-        assertThat(ok(post("/salon/cards/link", Map.of("link", " @newlook "), owner))).isEqualTo(Map.of("site",
-                "INSTAGRAM", "page", "PAGE", "url", "https://www.instagram.com/newlook/"));
-        Reply r = post("/salon/cards/link", Map.of("link", "https://youtube.com/redirect?q=https://evil.com"), owner);
+    void whatAppsInstalledBeforeStillSendAndAskForIsNothing() {
+        // A link on a card: none can be used, and one sent all the same is nowhere
+        Reply r = post("/salon/cards/link", Map.of("link", VIDEO), owner);
         assertThat(r.status()).isEqualTo(400);
         assertThat(field(r.body(), "code")).isEqualTo("CARD_LINK");
         assertThat(field(r.body(), "details")).isEqualTo(Map.of("reason", "NOT_THIS_PAGE"));
-        assertThat(count("salon_cards")).isZero();
-        // What was typed is nowhere, only the clean address
-        ok(save("NEXT_VISIT", with(poster(), "link", "youtu.be/k3XvR8mNq2s?si=track&u=https://evil.com")));
-        assertThat(jdbc.queryForObject("SELECT link FROM salon_cards", String.class)).isEqualTo(VIDEO);
+        ok(save("BIRTHDAY", map("design", 6, "line", "WARM", "link", VIDEO)));
+        Object saved = card(ok(save("NEXT_VISIT", with(poster(), "link", VIDEO, "services", List.of(haircut.toString())))), "NEXT_VISIT");
+        assertThat(field(saved, "state")).isEqualTo("ON");
+        assertThat(field(field(saved, "card"), "link")).isNull();
+        assertThat(count("salon_cards WHERE link IS NOT NULL OR cardinality(services) > 0")).isZero();
+        assertThat(count("salon_cards WHERE is_current")).isEqualTo(2);
+        // "Featured nearby": nothing, and nothing is kept
+        assertThat(ok(get("/featured?lat=17.465&lng=78.364&category=MENS_SALON", asha))).isEqualTo(map("ad", null, "more", false));
+        assertThat(ok(get("/featured/all?lat=17.465&lng=78.364", asha))).isEqualTo(map("ads", List.of(), "asOf",
+                CLOCK.instant().toString(), "more", false));
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards WHERE kind = 'NEXT_VISIT'", UUID.class);
+        for (Reply gone : List.of(get("/featured/" + card, asha), post("/featured/" + card + "/report", map("reason", "NOT_RIGHT"),
+                asha))) {
+            assertThat(gone.status()).isEqualTo(404);
+            assertThat(field(gone.body(), "code")).isEqualTo("CARD_NOT_FOUND");
+        }
+        assertThat(post("/featured/seen", Map.of("cards", List.of(Map.of("id", card.toString(), "what", "SHOWN"))), asha).status())
+                .isEqualTo(204);
+        assertThat(ok(put("/featured/hidden/" + salon, null, asha))).isEqualTo(Map.of("hidden", true));
+        assertThat(ok(call(HttpMethod.DELETE, "/featured/hidden/" + salon, null, asha))).isEqualTo(Map.of("hidden", false));
+        assertThat(count("salon_ad_seen")).isZero();
+        assertThat(count("salon_ad_hides")).isZero();
+        assertThat(get("/featured?lat=17.465&lng=78.364", null).status()).isEqualTo(401);
+        // The card for new people: not a kind any more, nor from a server of the version before
+        plan("PRO");
+        assertThat(put("/salon/cards/NEW_PEOPLE", map("design", 20, "line", "NEW_HERE"), owner).status()).isEqualTo(400);
+        assertThat(((List<?>) field(ok(get("/salon/cards", owner)), "cards")).stream().map(c -> field(c, "kind")))
+                .containsExactly("NEXT_VISIT", "BIRTHDAY");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update("UPDATE salon_cards SET kind = 'NEW_PEOPLE' WHERE id = ?", card))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
+    /** The new app doesn't ask it with the card any more: what he said before stays. */
+    @Test
+    void aCardSavedWithoutSayingKeepsTheNumbersSwitch() {
+        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", map("design", 2, "line", "SOON")));
+        assertThat(field(field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "card"), "showPhone")).isEqualTo(true);
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isEqualTo(phone(owner));
+        ok(save("NEXT_VISIT", map("design", 2, "line", "CHAIR", "showPhone", false)));
+        ok(save("NEXT_VISIT", map("design", 2, "line", "SOON")));
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isNull();
     }
 
     @Test
@@ -276,8 +312,7 @@ class SalonOwnCardsIntegrationTest {
         TestData.member(jdbc, salon, helper, "HELPER");
         for (Reply r : List.of(get("/salon/cards", helper), put("/salon/cards/NEXT_VISIT", poster(), helper),
                 put("/salon/cards/NEXT_VISIT/on", Map.of("on", false), helper),
-                call(HttpMethod.DELETE, "/salon/cards/NEXT_VISIT", null, helper),
-                post("/salon/cards/link", Map.of("link", "@a"), helper))) {
+                call(HttpMethod.DELETE, "/salon/cards/NEXT_VISIT", null, helper))) {
             assertThat(r.status()).isEqualTo(403);
             assertThat(field(r.body(), "code")).isEqualTo("OWNER_ONLY");
         }
@@ -295,10 +330,9 @@ class SalonOwnCardsIntegrationTest {
             List<Integer> two = both(() -> save("NEXT_VISIT", poster()),
                     () -> save("NEXT_VISIT", map("design", 2, "line", "SOON", "showPhone", false)));
             assertThat(two).containsExactly(200, 200);
-            Map<String, Object> row = jdbc.queryForMap("SELECT design, line, words, link FROM salon_cards WHERE "
+            Map<String, Object> row = jdbc.queryForMap("SELECT design, line, words FROM salon_cards WHERE "
                     + "is_current AND is_on");
-            assertThat(row.toString()).isIn("{design=1, line=CHAIR, words=null, link=" + VIDEO + "}",
-                    "{design=2, line=SOON, words=null, link=null}");
+            assertThat(row.toString()).isIn("{design=1, line=CHAIR, words=null}", "{design=2, line=SOON, words=null}");
         }
     }
 
@@ -378,17 +412,16 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(c, "salon")).isEqualTo(Map.of("id", salon.toString(), "name", "New Look", "area", "Kondapur",
                 "city", "Hyderabad"));
         Object open = ok(get("/me/cards/" + id, asha));
-        assertThat(field(open, "link")).isEqualTo(Map.of("site", "YOUTUBE", "page", "VIDEO", "url", VIDEO));
-        assertThat(field(open, "phone")).isEqualTo(phone(owner));
+        assertThat(field(open, "link")).isNull();
+        assertThat(field(open, "phone")).as("on the salon's page, never on a card").isNull();
         assertThat(field(open, "reported")).isEqualTo(false);
         assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isEqualTo(phone(owner));
 
-        // He changes everything: hers stays as it was, but his number goes at once
-        ok(save("NEXT_VISIT", map("design", 2, "words", "New chairs!", "photoFileId", inside.toString())));
+        // He changes everything: hers stays as it was, but his number leaves the salon's page at once
+        ok(save("NEXT_VISIT", map("design", 2, "words", "New chairs!", "photoFileId", inside.toString(), "showPhone", false)));
         assertThat(field(messages(asha).get(0), "card")).isEqualTo(c);
         Object later = ok(get("/me/cards/" + id, asha));
-        assertThat(field(later, "link")).isEqualTo(field(open, "link"));
-        assertThat(field(later, "phone")).isNull();
+        assertThat(later).isEqualTo(open);
         assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isNull();
         // The next message has the new one
         UUID ben = customer();
@@ -525,26 +558,26 @@ class SalonOwnCardsIntegrationTest {
             people.add(customer());
         }
         Map<UUID, UUID> cards = remindAll(people);
-        assertThat(totals()).isEqualTo(List.of("few", "few", "few", "few", "few"));
+        assertThat(totals()).isEqualTo(List.of("few", "few", "few"));
         for (int i = 0; i < 4; i++) {
             seen(people.get(i), cards.get(people.get(i)), "SHOWN");
         }
-        assertThat(totals()).as("4: no number").isEqualTo(List.of("few", "few", "few", "few", "few"));
+        assertThat(totals()).as("4: no number").isEqualTo(List.of("few", "few", "few"));
         // From two phones at once, and again: once
         UUID fifth = people.get(4);
         assertThat(both(() -> seen(fifth, cards.get(fifth), "CALL"), () -> seen(fifth, cards.get(fifth), "LINK")))
                 .containsExactly(204, 204);
-        Map<String, Object> row = jdbc.queryForMap("SELECT shown_at, opened_at, link_at, called_at FROM salon_card_sends "
-                + "WHERE user_id = ?", fifth);
+        Map<String, Object> row = jdbc.queryForMap("SELECT shown_at, opened_at FROM salon_card_sends WHERE user_id = ?", fifth);
         assertThat(row.values()).doesNotContainNull();
         CLOCK.advance(Duration.ofHours(1));
         for (String again : List.of("SHOWN", "OPENED", "LINK", "CALL")) {
             seen(fifth, cards.get(fifth), again);
         }
-        assertThat(jdbc.queryForMap("SELECT shown_at, opened_at, link_at, called_at FROM salon_card_sends "
-                + "WHERE user_id = ?", fifth)).isEqualTo(row);
-        assertThat(totalsNow()).as("not today's: he saw who was there today").isEqualTo(List.of("few", "few", "few", "few", "few"));
-        assertThat(totals()).isEqualTo(List.of("5", "few", "few", "few", "few"));
+        assertThat(jdbc.queryForMap("SELECT shown_at, opened_at FROM salon_card_sends WHERE user_id = ?", fifth)).isEqualTo(row);
+        assertThat(count("salon_card_sends WHERE link_at IS NOT NULL OR called_at IS NOT NULL")).as("no card has them").isZero();
+        assertThat(field(field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "last30Days"), "tappedCall")).isNull();
+        assertThat(totalsNow()).as("not today's: he saw who was there today").isEqualTo(List.of("few", "few", "few"));
+        assertThat(totals()).isEqualTo(List.of("5", "few", "few"));
 
         for (UUID who : people) {
             seen(who, cards.get(who), "OPENED");
@@ -553,33 +586,33 @@ class SalonOwnCardsIntegrationTest {
         for (int i = 8; i < 12; i++) {
             TestData.member(jdbc, salon, people.get(i), "HELPER");
         }
-        assertThat(totals()).as("12, of them 4 his own").isEqualTo(List.of("5", "5", "few", "few", "few"));
+        assertThat(totals()).as("12, of them 4 his own").isEqualTo(List.of("5", "5", "few"));
         jdbc.update("DELETE FROM shop_members WHERE role = 'HELPER'");
         // Booked after seeing it: within 14 days, at this salon, not cancelled
         for (int i = 0; i < 5; i++) {
             booking(people.get(i), salon, CLOCK.instant(), "CONFIRMED");
         }
-        assertThat(totalsNow().get(4)).as("booked today").isEqualTo("few");
-        assertThat(totals()).isEqualTo(List.of("10", "10", "few", "few", "5"));
+        assertThat(totalsNow().get(2)).as("booked today").isEqualTo("few");
+        assertThat(totals()).isEqualTo(List.of("10", "10", "5"));
         jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_CUSTOMER', updated_at = ? WHERE customer_id = ? "
                 + "AND status = 'CONFIRMED'", Timestamp.from(CLOCK.instant()), people.get(0));
         CLOCK.advance(Duration.ofMinutes(5));
-        assertThat(totalsNow().get(4)).as("cancelled today").isEqualTo("5");
+        assertThat(totalsNow().get(2)).as("cancelled today").isEqualTo("5");
         booking(people.get(5), salon, CLOCK.instant().plus(Duration.ofDays(14)), "CONFIRMED");
         booking(people.get(6), salon, NOW.minus(Duration.ofDays(1)), "CONFIRMED");
         CLOCK.advance(Duration.ofDays(15));
-        assertThat(totals()).as("cancelled, too late, and before it").isEqualTo(List.of("10", "10", "few", "few", "few"));
+        assertThat(totals()).as("cancelled, too late, and before it").isEqualTo(List.of("10", "10", "few"));
         // The salon cancelled the first one's: still not. She came late to it and was added as a walk-in: she came
         jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_SALON' WHERE customer_id = ?", people.get(0));
-        assertThat(totals().get(4)).isEqualTo("few");
+        assertThat(totals().get(2)).isEqualTo("few");
         jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, created_at, "
                 + "updated_at, late_booking_id) SELECT gen_random_uuid(), shop_id, staff_id, 'WALK_IN', starts_at, ends_at, 'COMPLETED', "
                 + "created_by, created_at, updated_at, id FROM appointments WHERE customer_id = ?", people.get(0));
-        assertThat(totals().get(4)).isEqualTo("5");
+        assertThat(totals().get(2)).isEqualTo("5");
 
         // 30 days later nothing of it is counted
         CLOCK.advance(Duration.ofDays(31));
-        assertThat(totals()).isEqualTo(List.of("few", "few", "few", "few", "few"));
+        assertThat(totals()).isEqualTo(List.of("few", "few", "few"));
     }
 
     @Test
@@ -608,7 +641,7 @@ class SalonOwnCardsIntegrationTest {
         assertThat(both(() -> report(asha, id, "NOT_RIGHT", "The video\nhas a film song"),
                 () -> report(asha, id, "NOT_RIGHT", "The video\nhas a film song"))).containsExactly(200, 200);
         assertThat(jdbc.queryForList("SELECT body FROM ticket_messages", String.class)).containsExactly(
-                "About the card from New Look: This picture, video or page isn't right to show.\nThe video has a film song");
+                "About the card from New Look: This card isn't right to show.\nThe video has a film song");
         assertThat(field(ok(get("/me/cards/" + id, asha)), "reported")).isEqualTo(true);
         assertThat(count("notification_jobs WHERE user_id = '" + owner + "'")).isEqualTo(before);
 
@@ -621,7 +654,7 @@ class SalonOwnCardsIntegrationTest {
     /** She chose the wrong reason first, or has more to say. */
     @Test
     void sheCanTellUsAgainAndItsHourGoesOnFromTheFirstTime() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         UUID id = remind(asha);
         ok(report(asha, id, "SOMETHING_ELSE", "Look at this"));
         assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(true);
@@ -656,7 +689,7 @@ class SalonOwnCardsIntegrationTest {
 
     @Test
     void aReportedCardThatIsFineLeavesTheListUntilSomebodyTellsUsAgain() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         UUID ravi = customer();
         UUID first = remind(asha);
         UUID second = remind(ravi);
@@ -697,7 +730,7 @@ class SalonOwnCardsIntegrationTest {
 
     @Test
     void whoeverToldUsDoesntSeeItAnyMoreAtOnce() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         UUID ravi = customer();
         Map<UUID, UUID> cards = remindAll(List.of(asha, ravi));
         String etag = etag(asha);
@@ -709,8 +742,8 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(hers, "available")).isEqualTo(false);
         assertThat(field(hers, "reported")).isEqualTo(true);
         assertThat(field(hers, "link")).isNull();
-        // Nor when it comes again, with another line on it
-        ok(save("NEXT_VISIT", with(poster(), "line", "SOON")));
+        // Nor when it comes again, on another drawing
+        ok(save("NEXT_VISIT", with(worded(), "design", 2)));
         CLOCK.advance(Duration.ofDays(1));
         assertThat(field(ok(get("/me/cards/" + remind(asha), asha)), "available")).isEqualTo(false);
         assertThat(field(ok(get("/me/cards/" + remind(ravi), ravi)), "available")).isEqualTo(true);
@@ -720,7 +753,7 @@ class SalonOwnCardsIntegrationTest {
 
     @Test
     void threeDifferentCustomersHideACardUntilOurTeamHasLooked() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         List<UUID> people = java.util.stream.IntStream.range(0, 7).mapToObj(i -> customer()).toList();
         Map<UUID, UUID> cards = remindAll(people);
         ok(report(people.get(0), cards.get(people.get(0)), "NOT_RIGHT", null));
@@ -738,10 +771,10 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(ok(get("/me/cards/" + cards.get(last), last)), "available")).isEqualTo(false);
         assertThat(field(ok(get("/salons/" + salon, last)), "phone")).isNull();
         assertThat(remind(asha)).as("the reminder goes with words only").isNull();
-        // Another line on it, the same link: still hidden. Without what may be wrong: seen
-        assertThat(state(ok(save("NEXT_VISIT", with(poster(), "line", "SOON"))), "NEXT_VISIT")).isEqualTo("HIDDEN");
-        assertThat(state(ok(save("NEXT_VISIT", with(poster(), "link", null))), "NEXT_VISIT")).isEqualTo("ON");
-        ok(save("NEXT_VISIT", poster()));
+        // Another drawing, the same words: still hidden. Without what may be wrong: seen
+        assertThat(state(ok(save("NEXT_VISIT", with(worded(), "design", 2))), "NEXT_VISIT")).isEqualTo("HIDDEN");
+        assertThat(state(ok(save("NEXT_VISIT", poster())), "NEXT_VISIT")).isEqualTo("ON");
+        ok(save("NEXT_VISIT", worded()));
 
         // The hidden one first in our team's list, though another was told of later. "It's fine": seen again
         CLOCK.advance(Duration.ofMinutes(1));
@@ -786,7 +819,7 @@ class SalonOwnCardsIntegrationTest {
 
     @Test
     void onePersonThreeTimesHidesNothing() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         UUID ben = customer();
         for (int i = 0; i < 3; i++) {
             ok(report(ben, given(ben), "NOT_RIGHT", null));
@@ -798,7 +831,7 @@ class SalonOwnCardsIntegrationTest {
 
     @Test
     void threeOverTwoMonthsHideNothing() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         UUID ben = customer();
         ok(report(ben, given(ben), "NOT_RIGHT", null));
         ok(report(asha, given(asha), "NOT_RIGHT", null));
@@ -818,7 +851,7 @@ class SalonOwnCardsIntegrationTest {
     /** She told us of two reminders with one card, and one tap said it was fine: that is one mistake, not two. */
     @Test
     void oneFineIsOneMistakeHoweverManyRemindersSheHad() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         ok(report(asha, given(asha), "NOT_RIGHT", null));
         CLOCK.advance(Duration.ofMinutes(1));
         ok(report(asha, given(asha), "NOT_RIGHT", null));
@@ -826,7 +859,7 @@ class SalonOwnCardsIntegrationTest {
         ok(post("/admin/salon-cards/" + field(listed, "id") + "/fine", Map.of("lastReportAt", field(listed, "lastReportAt")),
                 support()));
         assertThat(count("salon_card_sends WHERE found_fine_at IS NOT NULL")).isEqualTo(2);
-        ok(save("NEXT_VISIT", with(poster(), "link", "@newlook")));
+        ok(save("NEXT_VISIT", with(worded(), "words", "New chairs!")));
         List<UUID> people = List.of(asha, customer(), customer());
         people.forEach(who -> ok(report(who, given(who), "NOT_RIGHT", null)));
         reports.hide();
@@ -836,7 +869,7 @@ class SalonOwnCardsIntegrationTest {
     /** Three rivals, or three new numbers, can't take a card away from everybody. Our team hears of each. */
     @Test
     void whoseWordHidesACard() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         List<UUID> people = java.util.stream.IntStream.range(0, 8).mapToObj(i -> customer()).toList();
         Map<UUID, UUID> cards = remindAll(people);
         UUID rival = people.get(0);
@@ -878,28 +911,10 @@ class SalonOwnCardsIntegrationTest {
         assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("HIDDEN");
     }
 
-    /** Anybody near can report an ad; his messages go to his own customers. */
-    @Test
-    void reportsOnAnAdHideOnlyTheAdForTheSameLink() {
-        plan("PRO");
-        ok(save("NEXT_VISIT", poster()));
-        ok(save("NEW_PEOPLE", map("design", 20, "line", "NEW_HERE", "link", VIDEO)));
-        UUID ad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE kind = 'NEW_PEOPLE'", UUID.class);
-        for (int i = 0; i < 3; i++) {
-            ok(post("/featured/" + ad + "/report", map("reason", "NOT_RIGHT"), customer()));
-        }
-        reports.hide();
-        Object mine = ok(get("/salon/cards", owner));
-        assertThat(state(mine, "NEW_PEOPLE")).isEqualTo("HIDDEN");
-        assertThat(state(mine, "NEXT_VISIT")).isEqualTo("ON");
-        ok(save("NEXT_VISIT", with(poster(), "line", "SOON")));
-        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).as("nor a new version").isEqualTo("ON");
-    }
-
     @Test
     void theOwnerIsToldOnceThatWeCheckItUnlessHeCouldGuessWho() {
         jdbc.update("UPDATE users SET language = 'hi' WHERE id = ?", owner);
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         List<UUID> people = java.util.stream.IntStream.range(0, 4).mapToObj(i -> customer()).toList();
         Map<UUID, UUID> cards = remindAll(people);
         for (UUID who : people.subList(0, 3)) {
@@ -921,7 +936,7 @@ class SalonOwnCardsIntegrationTest {
     /** Whoever told us may delete the account, and a report isn't kept for ever: a hidden card stays on our team's list. */
     @Test
     void aHiddenCardStaysOnTheListWithoutItsReports() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         List<UUID> people = java.util.stream.IntStream.range(0, 3).mapToObj(i -> customer()).toList();
         Map<UUID, UUID> cards = remindAll(people);
         CLOCK.advance(Duration.ofDays(80));
@@ -944,20 +959,20 @@ class SalonOwnCardsIntegrationTest {
         ok(post("/admin/salon-cards/" + field(listed, "id") + "/fine", map("lastReportAt", null), support));
         assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("ON");
         assertThat((List<?>) ok(get("/admin/salon-cards/reported", support))).isEmpty();
-        ok(save("NEXT_VISIT", with(poster(), "line", "SOON")));
+        ok(save("NEXT_VISIT", with(worded(), "design", 2)));
         assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("ON");
     }
 
     @Test
     void whatWePutBackIsntHiddenAgainByTheSameReports() {
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
         List<UUID> people = java.util.stream.IntStream.range(0, 3).mapToObj(i -> customer()).toList();
         Map<UUID, UUID> cards = remindAll(people);
         people.forEach(who -> ok(report(who, cards.get(who), "NOT_RIGHT", null)));
         reports.hide();
         UUID support = support();
         String path = "/admin/salon-cards/" + jdbc.queryForObject("SELECT id FROM salon_cards", UUID.class);
-        ok(post(path + "/take-off", Map.of("reason", "LINK"), support));
+        ok(post(path + "/take-off", Map.of("reason", "WORDS"), support));
         ok(post(path + "/put-back", null, support));
         ok(turn(true));
         reports.hide();
@@ -999,14 +1014,13 @@ class SalonOwnCardsIntegrationTest {
     void onlyTheNumberChanges() {
         assertThat(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", false), owner).status()).as("no card").isEqualTo(404);
         ok(save("NEXT_VISIT", poster()));
-        UUID id = remind(asha);
-        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).isEqualTo(phone(owner));
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isEqualTo(phone(owner));
         ok(put("/salon/cards/NEXT_VISIT", with(poster(), "line", null, "words", "Come and see"), owner));   // is being checked
         Object off = card(ok(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", false), owner)), "NEXT_VISIT");
         assertThat(field(field(off, "card"), "showPhone")).isEqualTo(false);
         assertThat(field(field(off, "card"), "line")).isEqualTo("CHAIR");
         assertThat(field(field(off, "next"), "state")).as("goes on being checked").isEqualTo("CHECKING");
-        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).as("gone from the one she has").isNull();
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).as("gone from the page").isNull();
         checks.runOnce();
         Object passed = card(ok(get("/salon/cards", owner)), "NEXT_VISIT");
         assertThat(field(field(passed, "card"), "words")).isEqualTo("Come and see");
@@ -1024,14 +1038,14 @@ class SalonOwnCardsIntegrationTest {
 
     @Test
     void whatWeTookOffIsListedForThirtyDaysToUndo() {
-        ok(save("NEXT_VISIT", with(poster(), "line", null, "words", "Come and see")));
+        ok(save("NEXT_VISIT", worded()));
         remind(asha);
-        ok(save("NEXT_VISIT", poster()));   // the same link: one take-off, two versions
+        ok(save("NEXT_VISIT", with(worded(), "design", 2)));   // the same words: one take-off, two versions
         UUID now = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current", UUID.class);
         UUID old = jdbc.queryForObject("SELECT id FROM salon_cards WHERE NOT is_current", UUID.class);
         UUID support = support();
         assertThat((List<?>) ok(get("/admin/salon-cards/taken-off", support))).isEmpty();
-        ok(post("/admin/salon-cards/" + old + "/take-off", Map.of("reason", "LINK"), support));
+        ok(post("/admin/salon-cards/" + old + "/take-off", Map.of("reason", "WORDS"), support));
         for (UUID who : List.of(owner, asha, agent())) {
             assertThat(get("/admin/salon-cards/taken-off", who).status()).isIn(403, 404);
         }
@@ -1073,10 +1087,10 @@ class SalonOwnCardsIntegrationTest {
 
     @Test
     void ourTeamTakesACardOffAtOnceEverywhereAndTheOwnerIsToldWhyInHisLanguage() {
-        ok(save("NEXT_VISIT", with(poster(), "line", null, "words", "Come and see")));
+        ok(save("NEXT_VISIT", worded()));
         UUID first = remind(asha);
         UUID other = customer();
-        ok(save("NEXT_VISIT", poster()));   // the same link, other words
+        ok(save("NEXT_VISIT", with(worded(), "design", 2)));   // the same words on another drawing
         UUID second = remind(other);
         messages(asha);
         String etag = etag(asha);
@@ -1085,7 +1099,7 @@ class SalonOwnCardsIntegrationTest {
         UUID card = jdbc.queryForObject("SELECT card_id FROM salon_card_sends WHERE id = ?", UUID.class, first);
 
         for (UUID who : List.of(owner, asha, agent())) {
-            assertThat(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "LINK"), who).status())
+            assertThat(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "WORDS"), who).status())
                     .isIn(403, 404);
             assertThat(get("/admin/salon-cards/reported", who).status()).isIn(403, 404);
         }
@@ -1097,8 +1111,8 @@ class SalonOwnCardsIntegrationTest {
         assertThat(get("/admin/salon-cards?shopCode=99999999", support).status()).isEqualTo(404);
         assertThat(get("/admin/salon-cards", support).status()).isEqualTo(400);
         assertThat(get("/admin/salon-cards?shopCode=" + code, owner).status()).isIn(403, 404);
-        Object off = ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "LINK"), support));
-        assertThat(field(field(off, "takenOff"), "reason")).isEqualTo("LINK");
+        Object off = ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "WORDS"), support));
+        assertThat(field(field(off, "takenOff"), "reason")).isEqualTo("WORDS");
 
         // Gone for both, whichever version they got; the list says so though nothing was written into it
         assertThat(status(asha, etag)).as("not 304").isEqualTo(200);
@@ -1115,28 +1129,28 @@ class SalonOwnCardsIntegrationTest {
         assertThat(remind(customer())).as("goes with nothing").isNull();
         Object mine = card(ok(get("/salon/cards", owner)), "NEXT_VISIT");
         assertThat(field(mine, "state")).isEqualTo("TAKEN_OFF");
-        assertThat(field(field(mine, "takenOff"), "reason")).isEqualTo("LINK");
+        assertThat(field(field(mine, "takenOff"), "reason")).isEqualTo("WORDS");
 
         // He is told once, in Hindi
-        ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "WORDS"), support));
+        ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "RULES"), support));
         List<Map<String, Object>> told = jdbc.queryForList("SELECT title, body, url FROM notification_jobs WHERE type = "
                 + "'SALON_CARD_OFF'");
         assertThat(told).hasSize(1);
         assertThat(told.get(0)).containsEntry("title", "हमने आपका कार्ड हटा दिया").containsEntry("url", "/salon/cards");
-        assertThat(told.get(0).get("body").toString()).startsWith("अगली विज़िट वाला आपका कार्ड").contains("लिंक")
+        assertThat(told.get(0).get("body").toString()).startsWith("अगली विज़िट वाला आपका कार्ड").contains("शब्द")
                 .doesNotContain("{");
 
-        // The same link can't come back, on this card or by turning it on; another can
+        // The same words can't come back, on this card or by turning it on; another can
         assertThat(field(turn(true).body(), "code")).isEqualTo("CARD_TAKEN_OFF");
-        refused("NEXT_VISIT", with(poster(), "design", 2), 409, "CARD_TAKEN_OFF", null);
-        assertThat(state(ok(save("NEXT_VISIT", with(poster(), "link", null))), "NEXT_VISIT")).isEqualTo("ON");
+        refused("NEXT_VISIT", with(worded(), "design", 3), 409, "CARD_TAKEN_OFF", null);
+        assertThat(state(ok(save("NEXT_VISIT", poster())), "NEXT_VISIT")).isEqualTo("ON");
         assertThat(field(ok(get("/me/cards/" + first, asha)), "available")).as("the old one stays gone").isEqualTo(false);
 
         // A wrong take-off undone: seen again
         ok(post("/admin/salon-cards/" + card + "/put-back", null, support));
         assertThat(field(ok(get("/me/cards/" + first, asha)), "words")).isEqualTo("Come and see");
         assertThat(field(ok(get("/me/cards/" + second, other)), "available")).isEqualTo(true);
-        ok(save("NEXT_VISIT", poster()));
+        ok(save("NEXT_VISIT", worded()));
     }
 
     @Test
@@ -1163,9 +1177,8 @@ class SalonOwnCardsIntegrationTest {
         UUID id = remind(asha);
         jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
         assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(false);
-        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).isNull();
         jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", salon);
-        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).isEqualTo(phone(owner));
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(true);
     }
 
     @Test
@@ -1177,7 +1190,7 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(false);
         assertThat(count("salon_cards WHERE is_current OR words IS NOT NULL OR link IS NOT NULL OR show_phone")).isZero();
         assertThat(LockedCopies.one(jdbc, cipher, "SHOP", salon.toString(), "SHOP_CLOSED").data().get("cards").toString())
-                .contains("Come and see").contains(VIDEO);
+                .contains("Come and see");
     }
 
     @Test
@@ -1246,8 +1259,12 @@ class SalonOwnCardsIntegrationTest {
     // ---------- helpers ----------
 
     private Map<String, Object> poster() {
-        return map("design", 1, "line", "CHAIR", "photoFileId", front.toString(), "showPhone", true, "link",
-                "youtu.be/k3XvR8mNq2s");
+        return map("design", 1, "line", "CHAIR", "photoFileId", front.toString(), "showPhone", true);
+    }
+
+    /** With words of his own: only such a card, or one with his own picture, can be hidden or have something wrong with it. */
+    private Map<String, Object> worded() {
+        return with(poster(), "line", null, "words", "Come and see");
     }
 
     private static Map<String, Object> map(Object... pairs) {
@@ -1295,7 +1312,7 @@ class SalonOwnCardsIntegrationTest {
         return List.of(state(mine, "NEXT_VISIT"), state(mine, "BIRTHDAY"));
     }
 
-    /** The five totals: "few" or the number. */
+    /** The three totals: "few" or the number. */
     private List<String> totals() {
         CLOCK.advance(Duration.ofDays(1));   // counted up to the last midnight
         return totalsNow();
@@ -1303,7 +1320,7 @@ class SalonOwnCardsIntegrationTest {
 
     private List<String> totalsNow() {
         Object t = field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "last30Days");
-        return java.util.stream.Stream.of("shownTo", "opened", "openedLink", "tappedCall", "booked")
+        return java.util.stream.Stream.of("shownTo", "opened", "booked")
                 .map(n -> field(t, n)).map(n -> Boolean.TRUE.equals(field(n, "fewerThan5")) ? "few"
                         : field(n, "count").toString()).toList();
     }

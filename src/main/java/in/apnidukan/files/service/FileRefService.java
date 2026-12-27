@@ -61,6 +61,10 @@ public class FileRefService implements FileRefs {
     /** The same, for the links that download the file under its name. */
     private final Cache<UUID, Cached> downloads = Caffeine.newBuilder().maximumSize(MAX_CACHED).build();
 
+    /** The small copies' links; an empty one: it has none yet, asked again in the next hour. */
+    private final Cache<UUID, Cached> smalls = Caffeine.newBuilder().maximumSize(MAX_CACHED).build();
+    private static final String NONE = "";
+
     public FileRefService(StoredFileRepository repository, in.apnidukan.files.repo.FileDeletionStore deletions,
                           FileStorage storage, Clock clock,
                           @Value("${app.files.photo-link-minutes:60}") long linkMinutes,
@@ -80,7 +84,7 @@ public class FileRefService implements FileRefs {
     @Override
     public Optional<byte[]> read(UUID fileId, long maxBytes) {
         // One short read of the row (no transaction kept open while the bytes download)
-        return repository.findById(fileId).map(f -> storage.read(f.getStorageKey(), maxBytes));
+        return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> storage.read(f.getStorageKey(), maxBytes));
     }
 
     @Override
@@ -93,7 +97,46 @@ public class FileRefService implements FileRefs {
     @Transactional
     public void lockAway(UUID fileId, boolean locked) {
         deletions.lockAway(fileId, locked);
+        forgetLinks(fileId);
+    }
+
+    @Override
+    @Transactional
+    public void keepAway(UUID fileId, Instant until) {
+        deletions.keepAway(fileId, until);
+        forgetLinks(fileId);
+    }
+
+    @Override
+    @Transactional
+    public void useAgain(UUID fileId) {
+        deletions.useAgain(fileId);
+        forgetLinks(fileId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Away> away(Collection<UUID> fileIds) {
+        Map<UUID, Away> out = new HashMap<>();
+        if (!fileIds.isEmpty()) {
+            deletions.locked(fileIds).forEach((id, until) -> out.put(id, new Away(until)));
+        }
+        return out;
+    }
+
+    @Override
+    @Transactional
+    public boolean erase(UUID fileId, Instant now) {
+        Optional<String> key = deletions.endKept(fileId, now);
+        key.ifPresent(k -> deletions.queueRetained(k, now, now));
+        forgetLinks(fileId);
+        return key.isPresent();
+    }
+
+    /** On this server. Another one may give a link of a salon's own photo for the rest of the hour: a dead one, once its bytes moved. */
+    private void forgetLinks(UUID fileId) {
         cache.invalidate(fileId);
+        smalls.invalidate(fileId);
         downloads.invalidate(fileId);
     }
 
@@ -111,7 +154,7 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional(readOnly = true)
     public Optional<String> storageKey(UUID fileId) {
-        return repository.findById(fileId).map(StoredFile::getStorageKey);
+        return deletions.storageKey(fileId);   // not through JPA: what is read there stays as it was for the rest of the transaction
     }
 
     @Override
@@ -143,8 +186,8 @@ public class FileRefService implements FileRefs {
         if (cached != null) {
             return cached;
         }
-        StoredFile file = repository.findById(fileId).filter(f -> !f.isLocked()).orElseThrow();
-        return sign(file, hour);
+        StoredFile file = repository.findById(fileId).orElseThrow();
+        return file.isLocked() ? null : sign(file, hour);
     }
 
     @Override
@@ -166,6 +209,56 @@ public class FileRefService implements FileRefs {
             for (StoredFile f : repository.findAllById(missing)) {
                 if (!f.isLocked()) {
                     out.put(f.getId(), sign(f, hour));
+                }
+            }
+        }
+        return out;
+    }
+
+    static final Duration TEAM_LINK = Duration.ofMinutes(15);
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> teamLinks(Collection<UUID> fileIds, boolean download) {
+        Map<UUID, String> out = new HashMap<>();
+        if (fileIds.isEmpty()) {
+            return out;
+        }
+        Instant now = clock.instant();
+        Instant from = now.minusSeconds(Math.floorMod(now.getEpochSecond(), 300)).truncatedTo(ChronoUnit.SECONDS);
+        for (StoredFile f : repository.findAllById(fileIds)) {
+            if (!f.isLocked()) {
+                out.put(f.getId(), storage.unkeptLinkAt(f.getStorageKey(), from, TEAM_LINK, download ? safeDownloadName(f.getOriginalName()) : null));
+            }
+        }
+        return out;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> smallLinks(Collection<UUID> fileIds) {
+        Map<UUID, String> out = new HashMap<>();
+        Instant hour = hour(clock.instant());
+        Set<UUID> missing = new HashSet<>();
+        for (UUID id : fileIds) {
+            Cached c = smalls.getIfPresent(id);
+            if (c == null || !c.hour().equals(hour)) {
+                missing.add(id);
+            } else if (!c.url().isEmpty()) {
+                out.put(id, c.url());
+            }
+        }
+        if (!missing.isEmpty()) {
+            for (StoredFile f : repository.findAllById(missing)) {
+                String key = f.isSmall() && !f.isLocked() ? SmallPhotos.keyOf(f.getStorageKey()) : null;
+                boolean brief = brief(f);
+                String url = key == null ? NONE : brief ? storage.signedLinkAt(key, quarter(), OWN_PICTURE)
+                        : storage.signedLinkAt(key, hour, linkValidity);
+                if (!brief) {
+                    smalls.put(f.getId(), new Cached(url, hour));
+                }
+                if (key != null) {
+                    out.put(f.getId(), url);
                 }
             }
         }
@@ -256,15 +349,15 @@ public class FileRefService implements FileRefs {
     static final java.util.Set<in.apnidukan.files.domain.FilePurpose> PROFILE = java.util.EnumSet.of(
             in.apnidukan.files.domain.FilePurpose.SHOP_PHOTO, in.apnidukan.files.domain.FilePurpose.OWNER_PHOTO,
             in.apnidukan.files.domain.FilePurpose.STAFF_PHOTO, in.apnidukan.files.domain.FilePurpose.CARD_PHOTO,
-            in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
+            in.apnidukan.files.domain.FilePurpose.WORK_PHOTO, in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
             in.apnidukan.files.domain.FilePurpose.REG_DOC);
 
     @Override
     @Transactional
-    public java.util.List<String> retireProfileFiles(UUID shopId) {
+    public java.util.List<String> retireProfileFiles(UUID shopId, java.util.Set<UUID> except) {
         java.util.List<String> keys = new java.util.ArrayList<>();
         for (StoredFile f : repository.findByShopIdAndPurposeIn(shopId, PROFILE)) {
-            if (!f.isLocked()) {   // kept as it is, until a super admin ends the lock
+            if (!f.isLocked() && !except.contains(f.getId())) {   // a locked one is kept as it is, until a super admin ends the lock
                 retire(f.getId()).ifPresent(keys::add);
             }
         }
@@ -273,16 +366,27 @@ public class FileRefService implements FileRefs {
 
     @Override
     @Transactional
+    public void releaseUntil(UUID fileId, Instant dueAt) {
+        retire(fileId, clock.instant(), dueAt);
+    }
+
+    @Override
+    @Transactional
     public Optional<String> retire(UUID fileId) {
+        Instant now = clock.instant();
+        return retire(fileId, now, now.plus(Retention.KEEP));
+    }
+
+    private Optional<String> retire(UUID fileId, Instant now, Instant dueAt) {
         return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> {
             if (f.getShopId() == null) {
                 repository.deleteById(f.getId());   // a ticket file: a person's, no shop
             } else {
                 repository.deleteByIdAndShopId(f.getId(), f.getShopId());
             }
-            Instant now = clock.instant();
-            deletions.queueRetained(f.getStorageKey(), now, now.plus(Retention.KEEP));
+            deletions.queueRetained(f.getStorageKey(), now, dueAt);
             cache.invalidate(f.getId());
+            smalls.invalidate(f.getId());
             downloads.invalidate(f.getId());
             return f.getStorageKey();
         });
@@ -315,12 +419,22 @@ public class FileRefService implements FileRefs {
         return c != null && c.hour().equals(hour) ? c.url() : null;
     }
 
+    /** An owner's own picture, on a card or of his work: it may be hidden or locked away at any moment, so its links are short. */
+    private static boolean brief(StoredFile file) {
+        return file.getPurpose() == in.apnidukan.files.domain.FilePurpose.CARD_PHOTO
+                || file.getPurpose() == in.apnidukan.files.domain.FilePurpose.WORK_PHOTO;
+    }
+
+    /** The start of this quarter of an hour: links asked for within it are the same. */
+    private Instant quarter() {
+        Instant now = clock.instant();
+        return now.minusSeconds(Math.floorMod(now.getEpochSecond(), 900)).truncatedTo(ChronoUnit.SECONDS);
+    }
+
     private String sign(StoredFile file, Instant hour) {
-        if (file.getPurpose() == in.apnidukan.files.domain.FilePurpose.CARD_PHOTO) {
-            // Only this kind can be locked away: always read again, so no server goes on giving its link
-            Instant now = clock.instant();
-            return storage.signedLinkAt(file.getStorageKey(), now.minusSeconds(Math.floorMod(now.getEpochSecond(), 900))
-                    .truncatedTo(ChronoUnit.SECONDS), OWN_PICTURE);
+        if (brief(file)) {
+            // Most of those that are locked away are of these kinds: always read again, so no server goes on giving its link
+            return storage.signedLinkAt(file.getStorageKey(), quarter(), OWN_PICTURE);
         }
         String url = storage.signedLinkAt(file.getStorageKey(), hour, linkValidity);
         cache.put(file.getId(), new Cached(url, hour));

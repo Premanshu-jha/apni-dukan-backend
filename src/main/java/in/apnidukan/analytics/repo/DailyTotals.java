@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Works out one day's totals (India's day) from the live tables into analytics_daily, and each salon's use into
@@ -185,6 +186,17 @@ public class DailyTotals {
                 + "services = EXCLUDED.services, staff = EXCLUDED.staff, pictures = EXCLUDED.pictures, "
                 + "updated_at = EXCLUDED.updated_at",
                 Timestamp.from(now), since, Timestamp.from(now));
+    }
+
+    /** The shop closed. While the hour's round holds the row it is left to that round ({@link #forgetClosedSalons}). */
+    public void forgetSalon(UUID shopId) {
+        jdbc.update("DELETE FROM salon_usage WHERE shop_id IN (SELECT shop_id FROM salon_usage WHERE shop_id = ? "
+                + "FOR UPDATE SKIP LOCKED)", shopId);
+    }
+
+    /** Closed before this, or while {@link #refreshSalonUsage} was counting them. */
+    public int forgetClosedSalons() {
+        return jdbc.update("DELETE FROM salon_usage u USING shops s WHERE s.id = u.shop_id AND s.status = 'CLOSED'");
     }
 
     /** Whether a one-time piece of work (analytics_jobs) has been done. */

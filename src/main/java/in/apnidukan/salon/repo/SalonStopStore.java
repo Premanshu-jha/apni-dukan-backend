@@ -32,7 +32,7 @@ public class SalonStopStore {
      * @param all    they stopped its reminders, wishes and offers
      */
     public record Stops(boolean offers, boolean all) {
-        static final Stops NONE = new Stops(false, false);
+        public static final Stops NONE = new Stops(false, false);
     }
 
     public Stops of(UUID userId, UUID shopId) {

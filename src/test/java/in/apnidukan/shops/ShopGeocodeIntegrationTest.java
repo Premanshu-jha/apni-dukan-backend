@@ -147,19 +147,19 @@ class ShopGeocodeIntegrationTest {
         Reply second = post("/shops/geocode", sameButMessy, access);
         assertThat(second.status()).isEqualTo(200);
         assertThat(second.body().get("latitude")).isEqualTo(first.body().get("latitude"));
+        assertThat(second.body().get("formattedAddress")).as("what this person typed, not Google's text")
+                .isEqualTo("shop 4, LAKE VIEW apartments, Kondapur, Hyderabad 500084");
         assertThat(GOOGLE_CALLS.get()).isEqualTo(1);
     }
 
     @Test
-    void anUnknownAddressIsNotFoundAndKeptAndGoogleFailingIsUnavailable() {
+    void anUnknownAddressIsNotFoundAndGoogleFailingIsUnavailable() {
         String access = token(OWNER_PHONE);
         GOOGLE_ANSWER.set("{\"status\":\"ZERO_RESULTS\",\"results\":[]}");
         Reply none = post("/shops/geocode", address(), access);
         assertThat(none.status()).isEqualTo(404);
         assertThat(none.body().get("code")).isEqualTo("ADDRESS_NOT_FOUND");
-        // Tapping again doesn't ask Google again (kept 6 hours)
-        assertThat(post("/shops/geocode", address(), access).status()).isEqualTo(404);
-        assertThat(GOOGLE_CALLS.get()).isEqualTo(1);
+        assertThat(redis.keys("geocode*")).isEmpty();
 
         GOOGLE_ANSWER.set("{\"status\":\"OVER_QUERY_LIMIT\",\"error_message\":\"key test-geo-key over\"}");
         Map<String, Object> other = address();
@@ -232,7 +232,7 @@ class ShopGeocodeIntegrationTest {
     }
 
     @Test
-    void theAddressAtTheGpsPointFillsTheFormAndIsKept() {
+    void theAddressAtTheGpsPointFillsTheFormAndIsNeverKept() {
         String access = token(OWNER_PHONE);
         Reply r = post("/shops/reverse-geocode", Map.of("latitude", 17.46512, "longitude", 78.36441), access);
         assertThat(r.status()).as(r.body().toString()).isEqualTo(200);
@@ -240,16 +240,35 @@ class ShopGeocodeIntegrationTest {
         assertThat(r.body().get("area")).isEqualTo("Kondapur");
         assertThat(r.body().get("city")).isEqualTo("Hyderabad");
         assertThat(r.body().get("pincode")).isEqualTo("500084");
-        // A few metres away: the same rounded point, from the cache
-        assertThat(post("/shops/reverse-geocode", Map.of("latitude", 17.46508, "longitude", 78.36438), access)
-                .status()).isEqualTo(200);
-        assertThat(GOOGLE_CALLS.get()).isEqualTo(1);
+        assertThat(redis.keys("geocode*")).isEmpty();
 
         GOOGLE_REVERSE.set("{\"status\":\"ZERO_RESULTS\",\"results\":[]}");
         Reply none = post("/shops/reverse-geocode", Map.of("latitude", 20.0, "longitude", 80.0), access);
         assertThat(none.status()).isEqualTo(404);
         assertThat(none.body().get("code")).isEqualTo("ADDRESS_NOT_FOUND");
     }
+
+    @Test
+    void whatWasKeptBeforeWithAddressTextIsNeitherReadNorLeft() {
+        String access = token(OWNER_PHONE);
+        assertThat(post("/shops/geocode", address(), access).status()).isEqualTo(200);
+        String now = redis.keys("geocode-point:*").iterator().next();
+        assertThat(redis.opsForValue().get(now)).isEqualTo("17.4651|78.3644");
+        assertThat(redis.getExpire(now)).isBetween(1L, 30L * 86_400);
+        for (int i = 0; i < 1_200; i++) {
+            redis.opsForValue().set("geocode:" + i, "17.4|78.4|EXACT|Somebody's address");
+        }
+        redis.opsForValue().set("geocode:" + now.substring("geocode-point:".length()), "1.0|2.0|EXACT|Somebody's address");
+        redis.opsForValue().set("geocode-at:17.4651,78.3644", "Somebody's address");
+        assertThat(((Number) post("/shops/geocode", address(), access).body().get("latitude")).doubleValue()).isEqualTo(17.4651);
+
+        assertThat(oldEntries.runOnce()).isEqualTo(1_202);
+        assertThat(oldEntries.runOnce()).isZero();
+        assertThat(redis.keys("geocode*")).containsExactly(now);
+        assertThat(redis.keys("rl:geocode*")).as("the counters stay").isNotEmpty();
+    }
+
+    @Autowired in.apnidukan.shops.service.OldAddressCache oldEntries;
 
     @Test
     void aPointOutsideIndiaIsRefusedBeforeGoogle() {

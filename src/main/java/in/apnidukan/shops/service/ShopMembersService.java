@@ -101,6 +101,7 @@ public class ShopMembersService {
     }
 
     private void remove(UUID shopId, UUID userId) {
+        listeners.forEach(l -> l.memberLeaving(shopId));
         shops.removeMember(shopId, userId);
         listeners.forEach(l -> l.memberRemoved(shopId, userId));
         // Tokens naming the shop stop working now (if Redis doesn't answer: within 15 minutes, never a 500 after the

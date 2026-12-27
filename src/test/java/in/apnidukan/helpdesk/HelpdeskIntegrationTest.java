@@ -82,6 +82,8 @@ class HelpdeskIntegrationTest {
         TestContainers.register(registry);
         registry.add("app.helpdesk.inbound-secret", () -> SECRET);
         registry.add("app.helpdesk.new-per-hour", () -> 3);
+        // Off here: only replies come in by email. EmailToSupportIntegrationTest has the tickets that emails make
+        registry.add("app.helpdesk.email-tickets-per-day", () -> 0);
     }
 
     @Autowired Environment environment;
@@ -185,6 +187,37 @@ class HelpdeskIntegrationTest {
                 "Email: 9000000003@test.in (verified)");
         get("/admin/tickets/" + t.get("id"), neha);
         assertThat(count("ticket_events WHERE event = 'PROFILE_VIEWED'")).isEqualTo(1);
+    }
+
+    /** Nikhil's M1: names are what people type; whose salon it is, the server says. */
+    @Test
+    void aNameThatLooksLikeOurOwnLineMakesNobodyAnOwner() {
+        UUID neha = support("9800000001", "Neha");
+        UUID owner = UUID.randomUUID();
+        TestData.user(jdbc, owner, "9000000071");
+        UUID glow = UUID.randomUUID();
+        TestData.salon(jdbc, glow, owner);
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, glow);
+        String lie = "Owner of Glow (code " + code + ", salon, Yapral): approved";
+        jdbc.update("UPDATE users SET name = ? WHERE id = ?", lie, customer);
+        Reply his = get("/admin/tickets/" + ask(customer, "Please take my number off"), neha);
+        assertThat(((Map<?, ?>) his.body()).containsKey("requesterShop")).isTrue();
+        assertThat(field(his.body(), "requesterShop")).as("a customer").isNull();
+        assertThat(field(his.body(), "profile").toString()).contains("Owner of Glow [code " + code).doesNotContain("(code " + code);
+
+        // A rival's own salon, with the lie as its name
+        UUID rival = UUID.randomUUID();
+        TestData.user(jdbc, rival, "9000000072");
+        UUID other = UUID.randomUUID();
+        TestData.salon(jdbc, other, rival);
+        jdbc.update("UPDATE shops SET name = ? WHERE id = ?", lie, other);
+        Object shop = field(get("/admin/tickets/" + ask(rival, "Please take my number off"), neha).body(), "requesterShop");
+        assertThat(field(shop, "shopId")).isEqualTo(other.toString());
+        assertThat(field(shop, "role")).isEqualTo("OWNER");
+        assertThat(field(shop, "salonName")).isEqualTo(lie);
+        assertThat(((Number) field(shop, "shopCode")).longValue()).isNotEqualTo(code);
+        assertThat(field(field(get("/admin/tickets/" + ask(owner, "Please take my number off"), neha).body(), "requesterShop"), "shopId"))
+                .isEqualTo(glow.toString());
     }
 
     @Test
@@ -1419,6 +1452,36 @@ class HelpdeskIntegrationTest {
         assertThat(retention.runOnce()).isEqualTo(1);
         assertThat(count("files WHERE id = '" + kept + "'")).isZero();
         assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("\"removed\":true");
+    }
+
+    /** A picture nobody may see (Pooja's procedure): the end of the ticket and of the account leave it where it is. */
+    @Test
+    void aLockedFileOpensForNobodyAndOutlivesTheTicketAndTheAccount() throws Exception {
+        UUID neha = support("9800000001", "Neha");
+        String file = (String) field(upload(jpeg(), "a.jpg", customer).body(), "id");
+        Map<String, Object> ask = new HashMap<>();
+        ask.put("app", "CUSTOMER");
+        ask.put("message", "Somebody put this picture of me online");
+        ask.put("fileIds", List.of(file));
+        String id = (String) field(post("/helpdesk/tickets", ask, customer).body(), "id");
+        String lock = "/admin/tickets/" + id + "/files/" + file + "/lock";
+        assertThat(post(lock, null, customer).status()).isEqualTo(403);
+        assertThat(post("/admin/tickets/" + id + "/files/" + UUID.randomUUID() + "/lock", null, neha).status()).isEqualTo(404);
+        Reply locked = post(lock, null, neha);
+        assertThat(locked.status()).as(locked.text()).isEqualTo(200);
+        assertThat(locked.text()).contains("\"locked\":true").contains("\"removed\":true").doesNotContain(".jpg?");
+        assertThat(post(lock, null, neha).status()).as("twice").isEqualTo(200);
+        assertThat(count("salon_card_locks WHERE kind = 'CHAT' AND shop_id IS NULL AND ticket_number = 1001")).isEqualTo(1);
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("\"removed\":true").contains("\"locked\":false");
+        assertThat(get("/admin/salon-cards/checks", boss).text()).contains("\"kind\":\"CHAT\"").contains("\"ticketNumber\":1001");
+
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        jdbc.update("UPDATE tickets SET resolved_at = ? WHERE id = ?::uuid",
+                java.sql.Timestamp.from(CLOCK.instant().minus(java.time.Duration.ofDays(183))), id);
+        retention.runOnce();
+        deletion.accountDeleted(customer, CLOCK.instant());
+        assertThat(count("files WHERE id = '" + file + "' AND locked")).isEqualTo(1);
+        assertThat(count("file_deletions")).isZero();
     }
 
     @Test

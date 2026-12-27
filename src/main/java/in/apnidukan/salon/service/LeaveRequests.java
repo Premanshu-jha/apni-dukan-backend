@@ -44,6 +44,9 @@ import java.util.UUID;
  * past its last day is answered as LAPSED (approve, decline, take back: 409 WRONG_STATUS; his own: status LAPSED), is
  * not listed on Barbers' week, and lapses at once when he asks again, so it never blocks a new request.
  *
+ * <p>When the profile becomes somebody else's, or gets another name while it has no sign-in (SalonSetupService.updateStaff), a
+ * waiting request of the one before is CLOSED and nobody is told; whoever has the profile now never sees it.
+ *
  * <p>Each change of status is one UPDATE naming the status it expects (LeaveRequestStore), so an approve and a take-back
  * at the same moment can't both win; approve, decline and take back also lock the row first.
  *
@@ -132,6 +135,9 @@ public class LeaveRequests {
         if (old.isPresent() && old.get().to().isBefore(today) && store.end(old.get().id(), "LAPSED", null, now)) {
             told(old.get(), "SALON_LEAVE_LAPSED", LAPSED_TITLE, ASK_THE_OWNER, barber.getUserId(), now);
         }
+        if (!store.stillHas(barber.getId(), userId)) {
+            throw SalonAccess.notAllowed();   // unlinked, or the profile is somebody else's, this very moment
+        }
         Row r = new Row(UUID.randomUUID(), c.shopId(), barber.getId(), from, to, "WAITING", userId, now, null, null,
                 null);
         if (!store.insert(r)) {
@@ -160,7 +166,7 @@ public class LeaveRequests {
     public View mine(UUID userId) {
         Caller c = barber(userId);
         LocalDate today = today(now());
-        return store.latest(c.staffId()).map(r -> {
+        return store.latest(c.staffId(), userId).map(r -> {
             View v = view(r, name(r.staffId()));
             return "WAITING".equals(r.status()) && r.to().isBefore(today)
                     ? new View(v.id(), v.staffId(), v.name(), v.from(), v.to(), v.days(), "LAPSED", v.askedAt(), null)

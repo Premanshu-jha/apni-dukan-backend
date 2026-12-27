@@ -110,6 +110,15 @@ public class R2FileStorage implements FileStorage {
 
     @Override
     public String signedLinkAt(String key, Instant signedAt, Duration validFor, String downloadName) {
+        return signedLinkAt(key, signedAt, validFor, downloadName, true);
+    }
+
+    @Override
+    public String unkeptLinkAt(String key, Instant signedAt, Duration validFor, String downloadName) {
+        return signedLinkAt(key, signedAt, validFor, downloadName, false);
+    }
+
+    private String signedLinkAt(String key, Instant signedAt, Duration validFor, String downloadName, boolean kept) {
         SdkHttpRequest.Builder builder = SdkHttpRequest.builder()
                 .method(SdkHttpMethod.GET)
                 .uri(URI.create(endpoint + "/" + bucket + "/" + SdkHttpUtils.urlEncodeIgnoreSlashes(key)));
@@ -117,6 +126,9 @@ public class R2FileStorage implements FileStorage {
             // R2 answers with this Content-Disposition (signed with the rest): saved under its name, never shown
             builder.appendRawQueryParameter("response-content-disposition", ContentDisposition.attachment()
                     .filename(downloadName, StandardCharsets.UTF_8).build().toString());
+        }
+        if (!kept) {
+            builder.appendRawQueryParameter("response-cache-control", "no-store");   // instead of the object's own
         }
         SdkHttpRequest get = builder.build();
         SignedRequest signed = SIGNER.sign(r -> r

@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.domain.CardCheck.By;
+import in.apnidukan.salon.domain.CardCheck.LockedKind;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardCheckRules;
@@ -180,7 +181,7 @@ public class CardCheckJob {
     }
 
     /** What to do after an answer; a doubt is one about a child, left by the smaller model, also by not answering. */
-    private enum Next {
+    enum Next {
         NOTHING, BIGGER, BIGGER_WITH_DOUBT;
 
         static Next bigger(boolean doubt) {
@@ -254,7 +255,7 @@ public class CardCheckJob {
 
     private void lock(Taken t, By by, CardRefusal reason, WhyLocked why) {
         if (verdicts.locked(t, by, reason, why)) {
-            budget.lockedEmail(why, t.check().picture());
+            budget.lockedEmail(LockedKind.CARD, why, t.check().picture());
         }
     }
 

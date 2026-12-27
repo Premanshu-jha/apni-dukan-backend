@@ -464,6 +464,7 @@ public class ShopAdminService {
         photos.approve(shop, now());
         shop.approve(now());
         save(shop);   // the row is locked from here: the owner's request can't change under us
+        listeners.forEach(l -> l.approved(shopId));
         // A salon's first approval: its free trial starts (later ones keep the trial it had)
         java.util.Optional<java.time.Instant> trialEnds = subscriptions.startTrial(shop);
         review.addEvent(shopId, now(), adminId, true, ShopEventType.APPROVED, null, note, List.of(), List.of(),
@@ -891,6 +892,30 @@ public class ShopAdminService {
             review.addEvent(shopId, now(), adminId, true, ShopEventType.NOTE, null, brand == null ? "Not linked to a brand now"
                     : "Linked to the brand " + brand.name(), List.of());
         }
+        return view(shop);
+    }
+
+    /**
+     * The salon is of no brand: one the owner asked for is refused, a linked one taken off, with the level that carried it; an ordinary level
+     * of before price groups stays, for older apps. He is told what customers see, nothing of levels. Nothing of a brand there: nothing happens.
+     */
+    @Transactional
+    public AdminShopResponse noBrand(UUID adminId, UUID shopId, long version) {
+        assignments.requireSuperAdmin(adminId);
+        Shop shop = salonToSet(adminId, shopId, version);
+        if (!shop.salonHasBrandLevel() && shop.getBrandId() == null && shop.salonBrandName() == null && shop.salonBranchName() == null) {
+            return view(shop);
+        }
+        boolean refused = shop.salonLevelRequested() != null;
+        String words = shop.salonBrandName();
+        shop.noBrand(now());
+        shopService.endRecheckIfNothingLeft(shop);   // a brand he asked for was all that waited
+        save(shop);
+        review.addEvent(shopId, now(), adminId, true, ShopEventType.NOTE, null, (refused ? "Brand refused" : "Brand taken off")
+                + (words == null ? "" : " (the owner's words: " + words + ")"), List.of());
+        String name = shop.details().name();
+        tellOwner(shop, "SHOP_BRAND_CHANGED", "Your salon's brand", "Customers see " + name + " without a brand name. Not right? Write to us in "
+                + "the app.", "/setup/kind", Text.of("SHOP_BRAND_CHANGED", Map.of("name", name)));
         return view(shop);
     }
 

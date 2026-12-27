@@ -7,6 +7,7 @@ import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardCheck.By;
+import in.apnidukan.salon.domain.CardCheck.LockedKind;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardContent;
@@ -15,6 +16,7 @@ import in.apnidukan.salon.domain.CardPart;
 import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.repo.CardCheckStore;
+import in.apnidukan.salon.repo.CardCheckStore.NewLock;
 import in.apnidukan.salon.repo.CardCheckStore.Taken;
 import in.apnidukan.salon.repo.CardHideStore;
 import in.apnidukan.salon.repo.CardSendStore;
@@ -42,7 +44,7 @@ import java.util.function.BooleanSupplier;
  *
  * <p>A verdict is the picture's, or the words', not the card's. A no ends every other card of the salon with the same, also
  * one that passed a moment before; a yes of the AI never comes over a no; only our team's yes overturns one, on every card. What
- * our team took off ends only the cards with it: that says nothing of the picture beside a bad link.
+ * our team took off ends only the cards with it: that says nothing of the rest of the card.
  */
 @Service
 class CardVerdicts {
@@ -148,7 +150,7 @@ class CardVerdicts {
         CardCheck c = t.check();
         hold(c).ifPresent(n -> refuse(n, CardPart.PICTURE, reason,
                 () -> checks.refused(t, by, CardPart.PICTURE, reason, now())));
-        return lock(c.picture(), t.storageKey(), c.shopId(), c.ownerId(), why, null);
+        return lock(LockedKind.CARD, c.picture(), t.storageKey(), c.shopId(), c.ownerId(), why, null, null);
     }
 
     /** What became of our team's yes. */
@@ -156,7 +158,7 @@ class CardVerdicts {
         DONE,
         /** Decided already, or he chose something else. */
         OVER,
-        /** But our team took the same picture, words, link or card off: that ended this one, and put-back comes first. */
+        /** But our team took the same picture, words or card off: that ended this one, and put-back comes first. */
         TAKEN_OFF
     }
 
@@ -219,25 +221,35 @@ class CardVerdicts {
     @Transactional
     public boolean teamLocked(CardCheck check, UUID by) {
         return teamRefused(check, by, CardPart.PICTURE, CardRefusal.OTHER)
-                && lock(check.picture(), check.shopId(), check.ownerId(), WhyLocked.TEAM, by);
+                && lock(LockedKind.CARD, check.picture(), check.shopId(), check.ownerId(), WhyLocked.TEAM, by, null);
     }
 
     /**
      * No link to it for anyone from now on, and no deleting; every card with it ends. The caller holds the salon's and the
      * owner's rows where there still are any.
+     * @param keptUntil it was up: kept so long at least, also when the lock ends before (Retention.EVIDENCE); null: nobody ever saw it
      */
     @Transactional
-    public boolean lock(UUID picture, UUID shopId, UUID ownerId, WhyLocked why, UUID by) {
-        return lock(picture, files.storageKey(picture).orElse(null), shopId, ownerId, why, by);
+    public boolean lock(LockedKind kind, UUID picture, UUID shopId, UUID ownerId, WhyLocked why, UUID by, Instant keptUntil) {
+        return lock(kind, picture, null, shopId, ownerId, why, by, keptUntil);
+    }
+
+    /** A file somebody sent to our support: nobody's card is touched, and no salon is stopped. */
+    @Transactional
+    public boolean lockChat(UUID file, long ticketNumber, UUID by, Instant keptUntil) {
+        String key = files.storageKey(file).orElse(null);
+        files.lockAway(file, true);
+        return checks.lock(new NewLock(LockedKind.CHAT, file, key, null, null, ticketNumber, WhyLocked.TEAM, by, keptUntil), now());
     }
 
     /** @param storageKey its file may have gone while the AI looked (a hand-over, a closing): its bytes are kept all the same */
-    private boolean lock(UUID picture, String storageKey, UUID shopId, UUID ownerId, WhyLocked why, UUID by) {
+    private boolean lock(LockedKind kind, UUID picture, String storageKey, UUID shopId, UUID ownerId, WhyLocked why, UUID by, Instant keptUntil) {
+        String key = files.storageKey(picture).orElse(storageKey);   // it may have moved since the check began
         files.lockAway(picture, true);
-        if (storageKey != null) {
-            files.holdBytes(storageKey, true);
+        if (key != null) {
+            files.holdBytes(key, true);
         }
-        boolean now = checks.lock(picture, storageKey, shopId, ownerId, why, by, now());
+        boolean now = checks.lock(new NewLock(kind, picture, key, shopId, ownerId, null, why, by, keptUntil), now());
         end(shopId, ownerId, picture, null, null, CardPart.PICTURE, CardRefusal.UNSURE);
         return now;
     }
@@ -350,7 +362,6 @@ class CardVerdicts {
             body = "_ON".equals(what) ? switch (card.kind()) {
                 case NEXT_VISIT -> "It goes with every come-back reminder.";
                 case BIRTHDAY -> "It goes with every birthday wish.";
-                case NEW_PEOPLE -> "New people nearby see it in turn with other salons.";
             }
                     : "We checked it. Open your card to see when it goes out.";
             values = "_ON".equals(what) ? Map.of("where", Text.of("cardCheck.on." + card.kind().name())) : Map.of();
@@ -361,7 +372,6 @@ class CardVerdicts {
                 default -> switch (card.kind()) {
                     case NEXT_VISIT -> "Your reminder goes with words only for now.";
                     case BIRTHDAY -> "Your wish goes with words only for now.";
-                    case NEW_PEOPLE -> "New people nearby don't see a card for now.";
                 };
             } + " See why.";
             values = Map.of("now", Text.of("cardCheck." + meanwhile));

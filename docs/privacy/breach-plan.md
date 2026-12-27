@@ -39,7 +39,7 @@ MSG91, Google, Anthropic). Railway's October 2026 incident (server variables exp
      | `GOOGLE_PLAY_SERVICE_ACCOUNT` | **Google Cloud IAM** › the service account › Keys: revoke (delete) the leaked key, make a new one |
      | `GOOGLE_PLAY_NOTIFICATION_SECRET` | Railway, and the Pub/Sub push address's `?secret=` (or drop it: OIDC only) |
      | `FIREBASE_SERVICE_ACCOUNT` | Google Cloud IAM (the Firebase project's service account › Keys) |
-     | `GOOGLE_GEOCODING_KEY` | Google Cloud › APIs & Services › Credentials |
+     | `GOOGLE_GEOCODING_KEY`, `GOOGLE_ROUTES_KEY` | Google Cloud › APIs & Services › Credentials |
      | `ANTHROPIC_API_KEY`, `KIRANA_AI_KEY` | Anthropic Console › API keys |
      | `MAPBOX_TOKEN` | Mapbox › Access tokens |
      | `GS1_DATAKART_KEY` | GS1 India DataKart |

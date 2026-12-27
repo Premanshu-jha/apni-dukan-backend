@@ -592,6 +592,90 @@ class BarbersWeekIntegrationTest {
         assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_CLOSED'")).isEqualTo(1);
     }
 
+    /** Nikhil's A4: Raju left with a request waiting, and his profile is Kavitha's now. */
+    @Test
+    void aWaitingRequestOfTheOneBeforeNeverBecomesTheNextOnes() {
+        UUID id = id(ask(rajuLogin, "2026-12-24", "2026-12-26"));
+        assertThat(rename(raju, "Rajesh", true).status()).isEqualTo(200);
+        assertThat(map(get("/salon/leave-requests/mine", rajuLogin).body())).as("a corrected name").containsEntry("status", "WAITING");
+        Reply next = rename(raju, "Kavitha", false);
+        assertThat(next.status()).as(next.text()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT status FROM leave_requests WHERE id = ?", String.class, id)).isEqualTo("CLOSED");
+        assertThat(list(map(get("/salon/week", owner).body()).get("requests"))).isEmpty();
+        Reply late = post("/salon/leave-requests/" + id + "/approve", null, owner);
+        assertThat(late.code()).as(late.text()).isEqualTo("WRONG_STATUS");
+        assertThat(map(map(late.body()).get("details"))).containsEntry("status", "CLOSED");
+        assertThat(count("appointments WHERE kind = 'BLOCK'")).isZero();
+        assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_CLOSED'")).as("no message, as with a removal").isZero();
+
+        UUID kavitha = login(raju, "Kavitha");
+        assertThat(get("/salon/leave-requests/mine", kavitha).text()).as("not hers").isEqualTo("null");
+        assertThat(ask(kavitha, "2027-01-05", "2027-01-06").status()).isEqualTo(201);
+    }
+
+    /** Nikhil's B1: he left by himself, or his sign-in was taken away, so nothing is asked about the next name. */
+    @Test
+    void aWaitingRequestOfSomebodyWhoseSignInIsGoneEndsWithTheNextName() {
+        for (boolean leftByHimself : new boolean[] {true, false}) {
+            UUID barber = leftByHimself ? raju : suresh;
+            UUID who = leftByHimself ? rajuLogin : sureshLogin;
+            UUID id = id(ask(who, "2026-12-24", "2026-12-26"));
+            Reply gone = leftByHimself ? post("/shops/me/leave", Map.of(), who) : delete("/salon/staff/" + barber + "/login", owner);
+            assertThat(gone.status()).as(gone.text()).isBetween(200, 204);
+            assertThat(unasked(barber, leftByHimself ? "RAJU" : "SURESH").status()).isEqualTo(200);
+            assertThat(status(id)).as("only capitals: the same name").isEqualTo("WAITING");
+
+            Reply next = unasked(barber, leftByHimself ? "Kavitha" : "Lakshmi");
+            assertThat(next.status()).as(next.text()).isEqualTo(200);
+            assertThat(status(id)).isEqualTo("CLOSED");
+            assertThat(list(map(get("/salon/week", owner).body()).get("requests"))).isEmpty();
+            UUID theirs = login(barber, "Next");
+            assertThat(get("/salon/leave-requests/mine", theirs).text()).isEqualTo("null");
+            Reply asked = ask(theirs, "2027-01-05", "2027-01-06");
+            assertThat(asked.status()).as(asked.text()).isEqualTo(201);
+            assertThat(delete("/salon/leave-requests/" + id(asked), theirs).status()).isEqualTo(204);
+        }
+    }
+
+    private String status(UUID request) {
+        return jdbc.queryForObject("SELECT status FROM leave_requests WHERE id = ?", String.class, request);
+    }
+
+    /** Another name, without samePerson. */
+    private Reply unasked(UUID barber, String name) {
+        return call(HttpMethod.PATCH, "/salon/staff/" + barber, Map.of("version", version(barber), "name", name), owner);
+    }
+
+    /** Two servers: he asks at the very moment his profile becomes somebody else's. */
+    @Test
+    void askingAtTheMomentOfTheNewPersonLeavesNothingWaiting() throws Exception {
+        for (int i = 0; i < 6; i++) {
+            UUID who = i == 0 ? rajuLogin : login(raju, "Barber " + i);
+            String name = "Person " + (char) ('A' + i);
+            CountDownLatch go = new CountDownLatch(1);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<Reply> asked = pool.submit(() -> {
+                    go.await();
+                    return ask(who, "2026-12-24", "2026-12-26");
+                });
+                Future<Reply> renamed = pool.submit(() -> {
+                    go.await();
+                    return rename(raju, name, false);
+                });
+                go.countDown();
+                assertThat(asked.get().status()).as(asked.get().text()).isIn(201, 401, 403, 404, 409);
+                if (renamed.get().status() != 200) {
+                    assertThat(renamed.get().code()).as(renamed.get().text()).isEqualTo("TRY_AGAIN");
+                    assertThat(rename(raju, name, false).status()).isEqualTo(200);
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+            assertThat(count("leave_requests WHERE staff_id = '" + raju + "' AND status = 'WAITING'")).isZero();
+        }
+    }
+
     @Test
     void theJobGoesThroughManySalonsAPageAtATime() {
         // Salons on Start with a waiting request each, more than one page (the batch is 200): all close
@@ -631,9 +715,17 @@ class BarbersWeekIntegrationTest {
                 Timestamp.from(ist(day, 0)), Timestamp.from(ist(day.plusDays(1), 0)), owner);
     }
 
-    private void switchOff(UUID barber) {
-        Object version = list(get("/salon/staff", owner).body()).stream()
+    private Object version(UUID barber) {
+        return list(get("/salon/staff", owner).body()).stream()
                 .filter(s -> barber.toString().equals(s.get("id"))).findFirst().orElseThrow().get("version");
+    }
+
+    private Reply rename(UUID barber, String name, boolean samePerson) {
+        return call(HttpMethod.PATCH, "/salon/staff/" + barber, Map.of("version", version(barber), "name", name, "samePerson", samePerson), owner);
+    }
+
+    private void switchOff(UUID barber) {
+        Object version = version(barber);
         Reply r = call(HttpMethod.PATCH, "/salon/staff/" + barber, Map.of("version", version, "active", false), owner);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
     }

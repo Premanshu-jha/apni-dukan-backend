@@ -18,6 +18,8 @@ import in.apnidukan.salon.api.BookingResponses.MemberView;
 import in.apnidukan.salon.api.BookingResponses.PauseView;
 import in.apnidukan.salon.api.BookingResponses.WalkInOption;
 import in.apnidukan.salon.api.BookingResponses.WalkInPrice;
+import in.apnidukan.salon.api.CantFindViews.AnswerCantFind;
+import in.apnidukan.salon.api.CantFindViews.CantFindCard;
 import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.service.SalonDayService;
 import in.apnidukan.salon.service.SalonEtags;
@@ -196,6 +198,22 @@ public class SalonDayController {
     @PostMapping("/appointments/{id}/finish")
     public AppointmentView finish(@PathVariable UUID id) {
         return day.finish(me(), id);
+    }
+
+    /** A customer's "I can't find the salon" is on the screen. 204, also when it is over. */
+    @PostMapping("/appointments/{id}/cant-find/seen")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void sawCantFind(@PathVariable UUID id) {
+        day.sawCantFind(me(), id);
+    }
+
+    /**
+     * The first answer counts: 409 ALREADY_ANSWERED (details.answer, answeredBy) for the next. WILL_CALL is the owner's and helpers' (403
+     * NOT_ALLOWED). 409 WRONG_STATUS (details.reason HELD_OVER, CHANGED, NOT_ASKED, REASSIGNED).
+     */
+    @PostMapping("/appointments/{id}/cant-find/answer")
+    public CantFindCard answerCantFind(@PathVariable UUID id, @Valid @RequestBody AnswerCantFind body) {
+        return day.answerCantFind(me(), id, body.answer());
     }
 
     /** No-show, from 10 minutes after the start. Frees the time; an online customer gets a strike. */

@@ -251,6 +251,13 @@ class MySalonsIntegrationTest {
                 + "VALUES (?, ?, ?, now(), now())", lapsed, Timestamp.from(NOW.minus(Duration.ofDays(9))),
                 Timestamp.from(NOW.minus(Duration.ofDays(1))));
         jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", gone);
+        UUID brand = UUID.randomUUID();
+        jdbc.update("INSERT INTO brands (id, name, name_key, created_at) VALUES (?, 'Sharma', 'sharma', now())", brand);
+        jdbc.update("UPDATE shops SET level = 'CITY_BRAND', brand_id = ? WHERE id = ?", brand, salon);
+        jdbc.update("INSERT INTO salon_price_groups (shop_id, price_group, follows_until, checked_at) VALUES (?, 3, now(), now()) "
+                + "ON CONFLICT (shop_id) DO UPDATE SET price_group = 3", salon);
+        jdbc.update("INSERT INTO salon_pages (shop_id, known_for, updated_by, updated_at) VALUES (?, ARRAY[?::uuid], ?, now())", salon,
+                haircut, owner);
 
         Object list = saved("?lat=17.465&lng=78.374", asha);
         assertThat(field(list, "total")).isEqualTo(4);
@@ -275,6 +282,19 @@ class MySalonsIntegrationTest {
                 "openNow", "closedToday", "load")) {
             assertThat(field(card, same)).as(same).isEqualTo(field(listed, same));
         }
+        // And the very card of the city's list, with its group, brand and what it is known for
+        Object city = ((List<?>) field(ok(get("/salons/list?lat=17.465&lng=78.374", asha)), "salons")).stream()
+                .filter(c -> salon.toString().equals(field(c, "id"))).findFirst().orElseThrow();
+        Object full = field(mine, "card");
+        Map<Object, Object> theirs = new java.util.HashMap<>((Map<?, ?>) city);
+        theirs.put("distanceMetres", field(full, "distanceMetres"));   // the database measures a few metres otherwise
+        assertThat(full).isEqualTo(theirs);
+        assertThat(field(full, "priceGroup")).isEqualTo("HIGHER");
+        assertThat(field(full, "brand")).isEqualTo(Map.of("name", "Sharma", "branches", 1));
+        assertThat(((List<?>) field(full, "knownFor")).stream().map(k -> field(k, "name"))).hasToString("[Haircut]");
+        assertThat(field(rows.get(0), "card")).as("gone").isNull();
+        assertThat(field(field(rows.get(2), "card"), "name")).as("paused: its card, without a next free time").isEqualTo("Paused");
+        assertThat(field(field(rows.get(2), "card"), "load")).isNull();
         // Without a point: no distance
         assertThat(field(((List<?>) field(saved("", asha), "salons")).get(3), "distanceKm")).isNull();
 

@@ -129,7 +129,7 @@ public class TicketEmailJob {
 
     private boolean send(Outgoing e) {
         try {
-            emails.send(e.id().toString(), e.to(), e.subject(), e.body(), "ticket email");
+            emails.send(e.id().toString(), e.to(), e.subject(), e.body(), "ticket email", e.automatic());
         } catch (RuntimeException ex) {
             Instant now = clock.instant();
             if (e.attempts() > BACKOFF.size()) {

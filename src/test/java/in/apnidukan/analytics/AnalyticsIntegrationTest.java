@@ -73,6 +73,7 @@ class AnalyticsIntegrationTest {
     @Autowired AppVersionCounts versions;
     @Autowired AppUpdates updates;
     @Autowired AnalyticsJob job;
+    @Autowired List<in.apnidukan.common.context.ShopChangeListener> shopChanges;
     @Autowired in.apnidukan.analytics.repo.AnalyticsStore analyticsStore;
 
     RestClient http;
@@ -172,6 +173,30 @@ class AnalyticsIntegrationTest {
         job.runOnce();
         assertThat(jdbc.queryForObject("SELECT last_active_day FROM salon_usage WHERE shop_id = ?", LocalDate.class,
                 SALON)).isEqualTo(today.minusDays(3));
+    }
+
+    /** Also when the hour's round counted it while it was closing, or it closed before we did this. */
+    @Test
+    void whatASalonUsedGoesWhenItCloses() {
+        job.runOnce();
+        assertThat(count("salon_usage WHERE shop_id = '" + SALON + "'")).isEqualTo(1);
+        long others = count("salon_usage WHERE shop_id <> '" + SALON + "'");
+        shopChanges.forEach(l -> {
+            if (l.getClass().getPackageName().contains("analytics")) {
+                l.suspended(SALON);
+                assertThat(count("salon_usage WHERE shop_id = '" + SALON + "'")).as("it may come back").isEqualTo(1);
+                l.closed(SALON);
+                l.closed(SALON);
+            }
+        });
+        assertThat(count("salon_usage WHERE shop_id = '" + SALON + "'")).isZero();
+        assertThat(count("salon_usage")).isEqualTo(others);
+        job.runOnce();
+        assertThat(count("salon_usage WHERE shop_id = '" + SALON + "'")).as("only our stand-in for closing").isEqualTo(1);
+        jdbc.update("UPDATE shops SET status = 'CLOSED' WHERE id = ?", SALON);
+        job.runOnce();
+        assertThat(count("salon_usage WHERE shop_id = '" + SALON + "'")).isZero();
+        assertThat(count("salon_usage")).isEqualTo(others);
     }
 
     // ---- App versions --------------------------------------------------------------------------------------------
