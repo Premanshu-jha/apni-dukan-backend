@@ -59,6 +59,8 @@ public class FreeDays {
     /** Google told us of a payment that isn't finished (a slow way to pay): it may still complete. */
     static final String PLAY_PENDING = "SUBSCRIPTION_STATE_PENDING";
     private static final String AUTOPAY_ON = "AUTOPAY_ON";
+    /** The salon's own subscription and the stopped ones: all of them can be unknown to Razorpay. */
+    private static final int MOST_ASKED = SubscriptionService.STOPPED_ASKED + 1;
 
     private final ShopAssignments assignments;
     private final SubscriptionStore subscriptions;
@@ -107,7 +109,7 @@ public class FreeDays {
         assignments.requireSuperAdmin(adminId);
         String why = SubscriptionAdmin.reason("reason", reason);
         String whyStill = overrideReason == null || overrideReason.isBlank() ? null : SubscriptionAdmin.reason("overrideReason", overrideReason);
-        if (notAtRazorpay.size() > SubscriptionService.STOPPED_ASKED || !notAtRazorpay.stream().allMatch(s -> s.matches("sub_[A-Za-z0-9]{1,36}"))) {
+        if (notAtRazorpay.size() > MOST_ASKED || !notAtRazorpay.stream().allMatch(s -> s.matches("sub_[A-Za-z0-9]{1,36}"))) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                     Map.of("notAtRazorpay", "the subscriptions the last answer named"));
         }
