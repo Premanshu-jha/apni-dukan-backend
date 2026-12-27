@@ -3330,7 +3330,8 @@ the trial; helpers read it). Off is what leaving Pro always was: nothing new cou
   when **the salon** cancelled (an online booking, or one made by phone that it took off or moved), and then for 30 more days (`loyalty_rewards.good_until`), also if loyalty is on again by then. One rule in SQL
   for the cancel's trigger and for Java: `loyalty_return`, `loyalty_reward_end`.
 - **`BOOKING_LOYALTY_ENDS`** (`LoyaltyEndsJob`): each app customer with an earned reward is told its last day, once each time loyalty
-  ends (`ends_told_at` before this end: not told of it yet; a reward with a day of its own, `good_until`, once), from 10 AM the next day, also when Pro or the trial ends. Not told: whoever has it in a booking (told if it comes back),
+  ends (`ends_told_at` before this end: not told of it yet; a reward with a day of its own, `good_until`, once), but the same reward never again within 7 days, however often the
+  owner taps the switch (the screens have the true day at once; if it is still off after them, she is told the new one), from 10 AM the next day, also when Pro or the trial ends. Not told: whoever has it in a booking (told if it comes back),
   whoever stopped that salon's messages, anybody once loyalty is on again; asked again just before it goes (`SalonStopCheck`). It waits
   while customers can't book there, and in or after a trial nobody has paid for, if the salon would be hidden within 10 days: with more days left she can still use it. Once a
   payment for Start or Grow is in (AutoPay's first charge on its way isn't one) it goes, if the reward is still good; for Pro, or without any, never.
@@ -3379,7 +3380,8 @@ A customer books, comes, and nobody there knew: she never comes back. So our tea
   ("Most likely our side"), again after 3 hours; the list has all of them. A visit less than 2 hours away rings by itself all the same, and is mailed. What the one message
   covered isn't remembered as told (`TeamWork.Item.later`): it rings by itself once the trouble is over.
 - **Nobody at the salon answers:** the card has the customer's first name, and from 3 hours before the visit our team can see her number
-  (`/{bookingId}/customer-number`), to tell her not to set out. 30 an hour a person; each look is in the team's change log (`CUSTOMER_NUMBER_SHOWN`, no name or number) and
+  (`/{bookingId}/customer-number`), to tell her not to set out. 30 an hour and `CUSTOMER_NUMBERS_PER_DAY` (60) in 24 hours a person; more than 10 in 24 hours are an email to the
+  super admins (on a day when no message arrives, every booking is on this list). Each look is in the team's change log (`CUSTOMER_NUMBER_SHOWN`, no name or number) and
   in the booking's history.
 - **No strike.** A booking nobody at the salon knew of when it began (`BookingAlertStore.notKnown`: found missing, and no phone, no screen and no call before its
   start) counts neither as missed nor as cancelled late, and she is told so. One whose message we haven't followed up yet counts as any.
@@ -3417,8 +3419,7 @@ People phone, now that every salon shows a number. The salon writes the time dow
 | every appointment of the salon | also `byPhone`; `customerPhone` also for these | "Booked by phone"; the number to call |
 
 **Rollback:** an older server reads them as walk-ins kept for later: started, cancelled and missed as before. The salon app's new screens fail on it (it refuses
-`byPhone`): the app goes back first. Away for more than 3 days: the numbers of callers who didn't come in those days stay for 12 months instead of a night; ask Arjun for the one
-delete.
+`byPhone`): the app goes back first. Away for more than 3 days: the numbers of callers who didn't come in those days stay for 12 months instead of a night: the statement is at G9 ("Database changes").
 
 ### 30 more free days, and what Clozest brought (V331; deploy the backend first; no change for today's apps)
 
@@ -3430,10 +3431,19 @@ delete.
 - **Only while no money is moving for that salon** (Neha, 27 Dec). Refused with the reason (`blocked`): AutoPay is on, also when its last charge failed (`AUTOPAY_ON`:
   our team stops it first with its own button; this tool stops nothing), its stop isn't confirmed by Razorpay (`AUTOPAY_STOPPING`), a payment is due or not counted by us yet
   (`PAYMENT_ON_ITS_WAY`), a payment screen is being made or was opened in the last 70 minutes, as long as it can be approved (`PAYMENT_SCREEN_OPEN`), a plan change waits
-  (`PLAN_CHANGE_WAITING`), Google Play runs (`GOOGLE_PLAY_ON`), it paid already (`ALREADY_PAID`), it is closed (`SALON_CLOSED`).
-- **Razorpay is asked first**, with the salon's row held: the paid invoices and the status of its subscription, and of the ones stopped before (the newest 20), as a payment
-  made just before a stop is told after it. No answer: 503 `PAYMENTS_UNAVAILABLE`, nothing given. Some seconds, one salon at a time, a super admin's tap: the row and one
-  connection are held for that long, on purpose.
+  (`PLAN_CHANGE_WAITING`), Google Play runs (`GOOGLE_PLAY_ON`) or told us of a payment that isn't finished (`GOOGLE_PLAY_PENDING`), it paid already (`ALREADY_PAID`), it is closed (`SALON_CLOSED`).
+- **Razorpay is asked first**, with nothing locked: the paid invoices and the status of its subscription, and of the ones stopped before (the newest 20), as a payment
+  made just before a stop is told after it. We look at the salon, let go, ask, then lock its row and look again (as the checkout does): whatever came in between, a payment, a tap of the
+  owner, a second click, is seen, and the days are refused with its reason or 409 `TRY_AGAIN`. No answer, or all answers together longer than 10 seconds: 503
+  `PAYMENTS_UNAVAILABLE`, nothing given. An uncounted payment is said before `AUTOPAY_ON`, so that nobody stops an AutoPay that has just paid.
+- **A subscription Razorpay doesn't know** (made while the test keys were set) would block the days for ever. 409 `NOT_AT_RAZORPAY` names it: somebody searches for it in Razorpay's
+  dashboard, in live mode. Not there: it can't take money; its id is sent back (`notAtRazorpay`), and goes on the timeline. There: don't give the days, ask a developer.
+- **Why nobody is counted:** the answer also has what became of all online bookings (`bookings`: made, came, missed, of them never started, cancelled by the salon or the customer, to
+  come). An owner who never taps Start has 0 new customers however many came. It refuses nothing: our team asks him first.
+- **"Check payment again" finds a payment of a stopped AutoPay too** (`SubscriptionService.checkPayments`), so a payment whose message was lost is counted, whoever stopped AutoPay
+  meanwhile. 409 `NO_AUTOPAY` only for a salon that never had one.
+- **The day the owner is told after a stop** (by us, by Razorpay or in his UPI app) is the last one customers find his salon, 3 days after the trial's or the month's end; hidden already,
+  the message says that instead.
 - **A payment that arrives all the same** (made just before and told late, or on Google Play's own screen, which we can't close) counts as always and is never given back by
   itself. It is at once on Payments, By hand (`PAID_FOR_FREE_DAYS`: how much, when, free until when, what to do) and in an email to the super admins
   (`SubscriptionService.paidForFreeDays`). One made less than 3 days before the free days end is for the time after them. A charge Razorpay makes after a stop is refunded by
@@ -5044,7 +5054,9 @@ own fee):
   writes on it again. It is resolved when she was told. At most 3 open a person; a further one is added to the newest. Sent in
   the app's own words (`readyWords: true`) it needs no answer: it starts as `WAITING`, rings nobody, and no email promises a day. **The place in it is erased** (messages,
   our emails that repeat them) when it is resolved, when she deletes her account (it is resolved then, and the place isn't in the locked copy), and 12 months after she asked, when it ends by
-  itself (`TicketStore.erasePlaces`, `TellMeRetentionJob`): coordinates and the lines above them, where the app lets her write her area. An area she writes elsewhere stays, as in any message.
+  itself (`TicketStore.erasePlaces`, `TellMeRetentionJob`): of all she wrote on it only the app's own sentence stays (`TellMeWords`, the customer app's `list.tellText` in six languages: change both
+  together), "-" where her words were all her own; also in the title and where our emails quote her. Files she sent go within the hour (`TicketFileRetentionJob`). From our own answers the coordinates go.
+  Answered ones are left out of what the team's notifications read every 15 seconds, and don't count when a new ticket is given to whoever has the fewest.
 - **Move someone's open tickets** (super admins): `POST /api/v1/admin/tickets/move {fromUserId, toUserId?}` →
   `{moved, stayed}`. To one support person, or (no `toUserId`) shared out by the usual rule (fewest open). Never to
   the person who asked; `stayed` counts the open ones nobody else could take. 400 `NOT_SUPPORT` for anyone not in
@@ -6700,8 +6712,31 @@ until its secrets are set). Every one that takes a lock gives up after 3 seconds
 | G6 | Once the old server is gone, also after going forward again | V325's own `UPDATE loyalty_settings SET pro_until …` once more: an old server that noted the end of Pro meanwhile wrote the clock time, and that reward would end during its "last day". Safe to repeat | `UPDATE` and a number |
 | G7 | After | `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;`, and a test booking at the review salon, looked at on its day | No row. The booking has no line left in `booking_alerts` |
 | G8 | **Going back** | First the new screens of the three apps, then the server: the old one refuses `byPhone`, prices without a number, `readyWords` and the loyalty switch. Before it: the query for switched-off salons ("Loyalty off and on"), and tell those owners | |
-| G9 | **Forward again** | `DELETE FROM booking_alerts WHERE NOT decided;`, then G6. Away for more than 3 days: callers' numbers, see "Booked by phone" | |
+| G9 | **Forward again** | `DELETE FROM booking_alerts WHERE NOT decided;`, then G6. Away for more than 3 days: the numbers of callers who didn't come meanwhile, with the statement below this table | `DELETE` and `UPDATE` with a number, and `numbers_gone` |
 | G10 | Giving free days | Nothing to look up any more: the server asks Razorpay itself. Google Play can't be asked: ask the owner not to pay in the app now, and look at By hand the next day | |
+
+**For G9, in Neon's SQL editor** (safe to repeat; it takes name and number off phone bookings that were taken off, missed or cancelled before today, as the server does each night):
+
+```sql
+WITH gone AS (
+    DELETE FROM walk_in_contacts WHERE appointment_id = ANY (ARRAY(
+        SELECT a.id FROM appointments a
+        WHERE a.by_phone AND a.status IN ('NO_SHOW', 'CANCELLED_BY_SALON', 'CANCELLED_BY_CUSTOMER')
+          AND a.starts_at < date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'))
+    RETURNING appointment_id, shop_id, phone, whatsapp_ok, created_at
+),
+withdrawn AS (
+    UPDATE walk_in_contacts w SET whatsapp_ok = false, whatsapp_ok_at = NULL, whatsapp_ok_by = NULL, wa_words = NULL, wa_language = NULL
+    FROM gone g
+    WHERE NOT g.whatsapp_ok AND w.whatsapp_ok AND w.shop_id = g.shop_id AND w.phone = g.phone
+      AND (w.created_at, w.appointment_id) < (g.created_at, g.appointment_id) AND w.appointment_id NOT IN (SELECT appointment_id FROM gone)
+    RETURNING 1
+),
+unnamed AS (
+    UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone) AND guest_name IS NOT NULL RETURNING 1
+)
+SELECT count(*) AS numbers_gone FROM gone;
+```
 
 **V324** (which person a profile is): a new, empty table, a column with a constant default on `salon_staff`, nullable ones on its history and on `appointments`; no rewrite. It takes both busy tables at once or neither, a fifth of a second at a time, so an open read holds no booking up. Rolled back, an older server ignores
 them: a name changed there doesn't move the number, so after going forward ask the owners who changed a name meanwhile.

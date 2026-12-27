@@ -479,11 +479,11 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   answer is tried again. A Razorpay charge made after the subscription's cancel was asked (by when the payment was
   made, not when its webhook came) is refunded in full: reason `AFTER_STOP`, webhook result `REFUNDING_AFTER_STOP`
   (B2), so "nothing more is charged" holds. The owner gets `SUBSCRIPTION_STOPPED_CLOZEST` in the app ("AutoPay stopped by Clozest":
-  nothing more is charged, the salon stays on until its paid time ends, AutoPay can be set up again; Deepak's 4). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
+  nothing more is charged, until which day customers still find the salon (3 days after its paid time ends) or that it is hidden already, AutoPay can be set up again; Deepak's 4). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
   other refusal is tried again.
 - **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
   `{"paidInvoices": 2, "applied": [{"paymentId": "pay_…", "periodEnd": "…", "result": "CREDITED"}], "subscription":
-  {…as above}}`. Reads the subscription's paid invoices back from Razorpay (the latest 100); each whose payment isn't
+  {…as above}, "notAtRazorpay": []}`. Reads the paid invoices of the salon's subscription, and of the newest 20 stopped before it, back from Razorpay (the latest 100 of each); each whose payment isn't
   in the payments ledger (M2: whatever month it paid for, so a lost second charge for a month paid already is found
   and refunded in full as a same-month double charge) is applied exactly as its `subscription.charged` webhook would
   have been (paid time, the owner's message, the ledger), with the plan its amount paid for, not the subscription's
@@ -492,7 +492,8 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   any), `REFUNDING_DOUBLE` (a second charge for a month paid: going back in full), `REFUNDING_CLOSED` (the shop is
   closed or its owner deleted before the payment was made: going back in full), `REFUNDING_AFTER_STOP` (made after
   the AutoPay stop was asked: going back in full) or `NOTHING` (nothing changed for the salon). 409 `SUBSCRIPTION_NOT_STARTED`, 409
-  `NO_AUTOPAY` (no Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer; nothing applied).
+  `NO_AUTOPAY` (never a Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer, or took over 10 seconds to list them; nothing applied).
+  `notAtRazorpay`: the subscriptions Razorpay doesn't know (made with other keys).
 - **Refunds that don't go through** (D6): `GET /api/v1/admin/subscriptions/refunds/failing` → `[{"paymentId",
   "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE" | "SHOP_CLOSED" | "AFTER_STOP"), "attempts", "failures",
   "createdAt", "lastTriedAt", "paidElsewherePaise", "remainingPaise", "todo"}]`, newest first, at most 200: not

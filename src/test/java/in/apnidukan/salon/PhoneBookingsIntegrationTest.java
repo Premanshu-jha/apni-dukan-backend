@@ -217,6 +217,26 @@ class PhoneBookingsIntegrationTest extends SalonPageTestBase {
         assertThat(count("appointments WHERE guest_name IS NOT NULL")).isZero();
     }
 
+    /** README, "Database changes", G9: after an older server ran for more than 3 days. It is run as it stands there. */
+    @Test
+    void theStatementOfTheReadmeTakesTheNumbersOfCallersWhoDidntComeAndNoOthers() throws Exception {
+        String readme = java.nio.file.Files.readString(java.nio.file.Path.of("README.md"));
+        String from = readme.substring(readme.indexOf("**For G9"));
+        int start = from.indexOf("```sql\n") + 7;
+        String sql = from.substring(start, from.indexOf("```", start)).replace("now()", "timestamptz '2027-01-10T04:00:00Z'").replace(";", "");
+        Instant day = Instant.parse("2027-01-06T05:30:00Z");
+        ok(phoned(owner, day, ravi, CALLER));
+        String came = (String) field(ok(phoned(owner, day.plus(Duration.ofHours(1)), ravi, "9848000077")), "id");
+        jdbc.update("UPDATE appointments SET status = 'COMPLETED' WHERE id = ?::uuid", came);
+        assertThat(jdbc.queryForObject(sql, Integer.class)).as("still to come").isZero();
+        CLOCK.set(day.plus(Duration.ofMinutes(11)));
+        autoEnd.runOnce();
+        assertThat(jdbc.queryForObject(sql, Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForList("SELECT appointment_id FROM walk_in_contacts", UUID.class)).containsExactly(UUID.fromString(came));
+        assertThat(count("appointments WHERE status = 'NO_SHOW' AND guest_name IS NOT NULL")).isZero();
+        assertThat(jdbc.queryForObject(sql, Integer.class)).as("twice").isZero();
+    }
+
     /** Their last visit was a year ago today; what they phoned about since is no visit and keeps only itself. */
     @Test
     void theTwelveMonthsRunFromTheLastVisitNotFromACall() {

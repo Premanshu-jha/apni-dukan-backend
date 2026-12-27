@@ -2660,7 +2660,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 68.21 | The salon cancels on the last day itself | Only the rest of that day | read | INCONVENIENCE (known) |
 | 68.22 | 10 AM the next day | Whoever holds a reward gets one message, in the app's list and as a push, in their language; not one with visits only, nor a walk-in | LSI `whoHoldsAReward…` | OK-tested |
 | 68.23 | The reward is in a booking then, and comes back later | Told the next morning after it came back | LSI `whoHoldsAReward…` | OK-tested |
-| 68.24 | They stopped that salon's messages; off, on and off again | Not told. Off again on a later day: a new last day, and whoever still holds a reward is told it, once | LSI `whoHoldsAReward…`, `endedAgainMonthsLater…` | OK-tested |
+| 68.24 | They stopped that salon's messages; off, on and off again | Not told. Off again on a later day: a new last day, on the screens at once; whoever still holds a reward is told it, once, at the earliest 7 days after the last message | LSI `whoHoldsAReward…`, `endedAgainMonthsLater…` | OK-tested |
 | 68.25 | Written, not gone yet: loyalty is on again, or the reward is in a booking | It doesn't go | LSI `nothingGoes…` | OK-tested |
 | 68.26 | The salon is suspended, paused or not paid at 10 AM | The message waits until customers can book there, while the reward has days left | LSI `nothingGoes…` (suspended) | OK-tested |
 | 68.27 | Pro or the trial ends | The same message, the same last day | LSI `whenProEnds…` | OK-tested |
@@ -2677,6 +2677,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 68.38 | Unpaid and hidden, her booking made with the reward | Keeps its price; the cancel sheet names no day | LSI `aSalonThatNeverPays…` | OK-tested |
 | 68.39 | A caller with a reward moves his phone booking after the reward's last day: taken off, written down again | The reward is good for 30 more days, so the price stays; when he just doesn't come, it has ended | LSI `aPhoneBookingTakenOff…` | OK-tested |
 | 68.40 | A reward with a day of its own (the salon's cancel), and loyalty ends again | Its own day holds; she isn't told again | LSI `endedAgainMonthsLater…` | OK-tested |
+| 68.41 | An owner switches it off and on every day | Nobody gets more than one such message in 7 days for a reward; the page and the times always have the true day | LSI `whoHoldsAReward…` | OK-tested |
 
 ## 69. A booking that reached no phone (27 Dec 2026; V327)
 
@@ -2706,6 +2707,8 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 69.20 | ...or she cancels 20 minutes before | Not late | BAI `cancelledLate…` | OK-tested |
 | 69.21 | Our team told the salon before it began, and she doesn't come | Counts, as any | BAI `cancelledLate…` | OK-tested |
 | 69.22 | "Called" is ticked though nobody answered | It counts again: the page has to say that "Called" is only for a salon that answered | read | INCONVENIENCE (known) |
+| 69.23 | One of our team opens many customers' numbers in a day | From the 11th within 24 hours the super admins get an email with the name and the count, once; the 61st is refused (429), also when the hour's 30 aren't used up; another person still can | BAI `whoLooksAtManyNumbers…` | OK-tested |
+| 69.24 | The customer moves the booking while somebody of the salon has the old day on the screen | The new time is watched on, and our team is told if it reaches nobody | BAI `aMoveWhileSomebody…` | OK-tested |
 
 ## 70. Booked by phone (27 Dec 2026; V328 to V330)
 
@@ -2727,6 +2730,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 70.12 | The caller also books in the app | Two bookings: we don't join a number said on the phone with an account | read | INCONVENIENCE (known) |
 | 70.13 | The salon is hidden, paused or has no public number | Works: it is the salon's own book | read | OK-untested |
 | 70.14 | Today's partner app | Shows it as a walk-in kept for later; can start, give away and cancel it | read | OK-untested |
+| 70.15 | An older server ran for more than 3 days, and we are forward again (G9) | The README's statement takes the numbers and names of callers who didn't come; the others stay; twice does no harm | PBI `theStatementOfTheReadme…` | OK-tested |
 
 ## 71. 30 more free days, and what Clozest brought (27 Dec 2026; V331)
 
@@ -2745,13 +2749,19 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 71.9 | The message before the trial ends: 0, 1 or more people booked for the first time | Nothing; "1 person…"; "{n} people…", in his language | SIT `withNewCustomers…`, `anAutoPay…`, PNT | OK-tested |
 | 71.10 | Loyalty had ended with the trial, and the days are given then | It is on again, as after a return to Pro | read (22, 68) | OK-untested |
 | 71.11 | Razorpay charges on the old day although the cancel was asked | Refunded, as for every stopped AutoPay | SIT `aChargeMadeAfterTheAutoPayStop…` | OK-tested |
-| 71.12 | Paid a minute or a day ago, and Razorpay's message didn't come (Rs 999) | Razorpay is asked first: refused until it is counted, then "paid already" | SIT `whilePaymentScreenIsOpen…`, `aPaymentWhoseMessageWasLost…` | OK-tested |
-| 71.13 | Razorpay doesn't answer | 503, nothing given | SIT `aPaymentWhoseMessageWasLost…` | OK-tested |
+| 71.12 | Paid a minute or a day ago, and Razorpay's message didn't come (Rs 999) | Razorpay is asked first: refused until it is counted ("Check payment again"), also with AutoPay still on, then "paid already" | SIT `whilePaymentScreenIsOpen…`, `aPaymentWhoseMessageWasLost…`, `aPaymentWhoseMessageIsLost…` | OK-tested |
+| 71.13 | Razorpay doesn't answer, or needs more than 10 seconds for all of it | 503, nothing given; payments' messages and the owner's taps don't wait meanwhile | SIT `aPaymentWhoseMessageWasLost…`, `allQuestionsTogether…` | OK-tested |
 | 71.14 | Taken at 10:58, stopped at 11:00, days given, told at 11:05 (Rs 999) | Counts; at once on By hand and in an email with what to give back; once; never refunded by itself | SIT `aFailedFirstPayment…` | OK-tested |
 | 71.15 | Taken by Razorpay after the stop | Refunded by itself; nothing for our team | SIT `oneMadeAfterTheStop…` | OK-tested |
 | 71.16 | Bought in Google Play's sheet just before, told after | As 71.14. Its renewal a month later is for the time after the free days | `InAppSubscriptionIntegrationTest` `aPurchaseGoogleTellsUs…` | OK-tested |
-| 71.17 | A change to Pro (Rs 1,999) waits, or Google Play runs | Refused | SIT `whileAPlanChangeWaits…` | OK-tested |
+| 71.17 | A change to Pro (Rs 1,999) waits, or Google Play runs, or a slow Google Play payment isn't finished | Refused | SIT `whileAPlanChangeWaits…` | OK-tested |
 | 71.18 | He taps "Set up AutoPay" at that very moment | Refused; and one that a slow server makes later is cancelled, never offered with the old day | SIT `aPaymentScreenMadeAtThatVeryMoment…` | OK-tested |
+| 71.19 | The first Rs 999 is taken, its message is lost, our team stops AutoPay | "Check payment again" reads the stopped one too: the month is counted. One made after the stop goes back by itself | SIT `aPaymentWhoseMessageIsLost…` | OK-tested |
+| 71.20 | Its message arrives while Razorpay is asked | Taken at once, and the days are refused: "paid already" | SIT `aPaymentToldWhileRazorpayIsAsked…` | OK-tested |
+| 71.21 | Two super admins at that moment; or the owner opens and stops a payment | Given once, the second one reads "had them"; 409 `TRY_AGAIN` | SIT `twoClicksWhileRazorpay…` | OK-tested |
+| 71.22 | A subscription made with the test keys | 409 `NOT_AT_RAZORPAY` with its id, never "try again in a minute"; given once somebody searched for exactly that one; what Razorpay knows of the others still counts | SIT `aSubscriptionRazorpayDoesntKnow…`, `theWordOfWhoSearched…` | OK-tested |
+| 71.23 | 0 new customers: nobody booked, nobody tapped Start, or the salon cancelled | The answer and the timeline say which; it refuses nothing | SIT `whenNobodyIsCounted…` | OK-tested |
+| 71.24 | AutoPay is stopped a day after the trial's end; when the salon is hidden | "until" the last day customers find it; no day, "is hidden" | SIT `theDayToldAfterAStop…` | OK-tested |
 
 ## 72. Deleting the account while online booking is paused (27 Dec 2026; V332)
 
@@ -2789,4 +2799,6 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 73.11 | She was told of a salon ("Send & resolve") | The place is gone from the messages and our emails; her other request keeps its own | SCI `thePlaceIsErased…` | OK-tested |
 | 73.12 | She deletes her account | The request ends, every word of it goes; the place is in no copy | SCI `whoDeletesTheAccount…` | OK-tested |
 | 73.13 | 12 months without a salon | It ends by itself, the place is erased; nobody writes to her | SCI `afterTwelveMonths…` | OK-tested |
-| 73.14 | She wrote her area into another line, or in another message | Those words stay, without the point on the map | read | INCONVENIENCE (known) |
+| 73.14 | She wrote her area below the place, above the sentence, without a place, or in a later message | Once told all of it goes, also from the title and our emails; the app's sentence stays, or "-" where all was her own. A picture she sent goes within the hour | SCI `onceToldOnlyTheApps…`, `TellMeWordsTest` | OK-tested |
+| 73.15 | The app's sentence is changed and the server doesn't know the new one | It counts as her own words: "-". Nothing of hers stays | `TellMeWordsTest` | OK-tested |
+| 73.16 | Thousands wait for a salon | They are no work: not read for the team's notifications, not counted when a new ticket is given to somebody | SCI `whatWaitsOnlyForASalon…` | OK-tested |
