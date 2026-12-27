@@ -5,12 +5,14 @@ import in.apnidukan.common.context.RazorpayEvents;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.notify.IndianRupees;
 import in.apnidukan.common.notify.Notifications;
+import in.apnidukan.common.notify.SecurityAlerts;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.shops.domain.Plan;
 import in.apnidukan.shops.domain.Shop;
 import in.apnidukan.shops.domain.ShopMember;
 import in.apnidukan.shops.domain.ShopRole;
 import in.apnidukan.shops.domain.ShopType;
+import in.apnidukan.shops.repo.FreeDaysStore;
 import in.apnidukan.shops.repo.PaymentLedger;
 import in.apnidukan.shops.repo.ShopMemberRepository;
 import in.apnidukan.shops.repo.SubscriptionStore;
@@ -208,7 +210,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
                                @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}")
                                String logoUrl, java.util.List<RazorpayEvents> otherEvents, PaymentLedger ledger,
                                PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck,
-                               PaymentFollowUps followUps, OnlineBookings onlineBookings) {
+                               PaymentFollowUps followUps, OnlineBookings onlineBookings, FreeDaysStore freeDays,
+                               SecurityAlerts alerts) {
+        this.freeDays = freeDays;
+        this.alerts = alerts;
         this.onlineBookings = onlineBookings;
         this.planCheck = planCheck;
         this.followUps = followUps;
@@ -230,6 +235,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     private final OnlineBookings onlineBookings;
+    private final FreeDaysStore freeDays;
+    private final SecurityAlerts alerts;
 
     /** Tanvi's P8: where the calls to Razorpay and Google after a commit go (in the background). */
     private final PaymentFollowUps followUps;
@@ -590,6 +597,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         if (refundIfAfterStop(salon.get().shopId(), subscriptionId, root, now)) {
                             return "REFUNDING_AFTER_STOP";
                         }
+                        paidForFreeDays(salon.get().shopId(), root, at, now);
                         credit(salon.get(), rec, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
                                 now);
                         return "CREDITED";
@@ -639,6 +647,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                     }
                     if (recorded != Recorded.REFUND_THIS && refundIfAfterStop(row.shopId(), subscriptionId, root, now)) {
                         return "REFUNDING_AFTER_STOP";
+                    }
+                    if (recorded != Recorded.REFUND_THIS) {
+                        paidForFreeDays(row.shopId(), root, at, now);
                     }
                     if (currentEnd > 0 && recorded != Recorded.REFUND_THIS) {
                         credit(row, recorded, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
@@ -1166,7 +1177,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
             cancelAfterCommit(row.subscriptionId(), row.shopId(), now);
         }
         store.forgetSubscription(row.shopId(), now);
-        return live && row.autoPaySetUp();
+        return autoPayApproved(row);   // also one whose last charge failed: Razorpay would try again
     }
 
     /**
@@ -1527,7 +1538,17 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return r.subscriptionId() != null && !OVER.contains(r.razorpayStatus());
     }
 
-    private static ApiException unavailable() {
+    /** Approved by the owner and not over, whatever became of its charges: Razorpay may take money by itself. */
+    static boolean autoPayApproved(Row r) {
+        return live(r) && !"CREATED".equals(r.razorpayStatus());
+    }
+
+    /** Razorpay's own word for a subscription: it charges nothing more. */
+    static boolean overAtRazorpay(String status) {
+        return OVER.contains(status);
+    }
+
+    static ApiException unavailable() {
         return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "PAYMENTS_UNAVAILABLE",
                 "Couldn't reach the payment service. Please try again in a minute.").retryAfter(30);
     }
@@ -1545,20 +1566,46 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return startAt == null || startAt.isAfter(now.plus(MIN_START_AHEAD));
     }
 
-    /** To the salon's owner, in English here and as {@code text} for an owner who reads another language. */
     /**
-     * The free trial ends at {@code until} (FreeDays, the row held): an AutoPay approved for the old end is stopped, as when the salon
-     * closes, and a payment screen opened for it is no longer good. The messages before the end start again for the new one.
+     * The free trial ends at {@code until} (FreeDays, the row held; no AutoPay is approved): what was started for the old end and could
+     * still be approved is cancelled. The messages before the end start again for the new one.
      */
     void extendTrial(Row row, Instant until, Instant now) {
+        planChanges.dropWaiting(row.shopId(), now, false);
         if (live(row)) {
-            if ("CREATED".equals(row.razorpayStatus())) {
-                cancelAfterCommit(row.subscriptionId(), row.shopId(), now);   // setTrialEnd drops it
-            } else {
-                stopAutoPay(row.shopId());
-            }
+            cancelAfterCommit(row.subscriptionId(), row.shopId(), now);   // setTrialEnd drops it
         }
         store.setTrialEnd(row, until, now);
+    }
+
+    /** A payment made this close to the end of the free days is for the time after them (a month's length varies by 3 days). */
+    static final Duration FREE_DAYS_SLACK = Duration.ofDays(3);
+
+    /**
+     * A payment that pays, for a salon that has these days free (it was made before they were given and told late, or on Google Play's own
+     * screen, which we can't close): it counts as always, and our team is told at once what to give back. Never given back by itself. Once
+     * a payment; in the caller's transaction.
+     */
+    void paidForFreeDays(UUID shopId, String paymentId, long paise, Instant made, boolean googlePlay, Instant now) {
+        FreeDaysStore.Given free = freeDays.of(shopId).orElse(null);
+        if (free == null || paymentId.isEmpty() || paise <= 0 || !made.isBefore(free.until().minus(FREE_DAYS_SLACK))) {
+            return;
+        }
+        String what = SubscriptionAdmin.rupees(paise) + " paid on " + day(made) + (googlePlay ? " in Google Play" : " with Razorpay")
+                + ", free until " + day(free.until());
+        if (store.needsAttention("PAID_FOR_FREE_DAYS", paymentId, shopId, what, now)) {
+            log.error("Salon {} paid for days it has free ({}): payment {}, see Admin > Payments > By hand", shopId, what, paymentId);
+            alerts.send(SecurityAlerts.Kind.PAID_FOR_FREE_DAYS, "give a salon its money back", "A salon paid for days we gave it free: "
+                    + what + ".\n\nPayment: " + paymentId + "\n\n" + SubscriptionAdmin.todo("PAID_FOR_FREE_DAYS", "OPEN")
+                    + "\n\nThe salon is on More \u2192 Payments \u2192 By hand.");
+        }
+    }
+
+    /** {@link #paidForFreeDays} of a Razorpay charge, as its event tells it at {@code at}. */
+    private void paidForFreeDays(UUID shopId, JsonNode root, Instant at, Instant now) {
+        JsonNode payment = root.path("payload").path("payment").path("entity");
+        paidForFreeDays(shopId, payment.path("id").asString(""), payment.path("amount").asLong(0), payment.has("created_at")
+                ? Instant.ofEpochSecond(payment.path("created_at").asLong()) : at, false, now);
     }
 
     /**
@@ -1573,6 +1620,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 Notifications.Text.of("SUBSCRIPTION_STOPPED_CLOZEST", Map.of("day", dayValue(after.accessUntil())))));
     }
 
+    /** To the salon's owner, in English here and as {@code text} for an owner who reads another language. */
     void tell(UUID shopId, String type, String title, String body, Instant now, Notifications.Text text) {
         tell(shopId, type, PAY_URL, title, body, now, text);
     }

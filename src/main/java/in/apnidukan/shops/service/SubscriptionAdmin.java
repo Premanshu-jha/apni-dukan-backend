@@ -259,6 +259,9 @@ public class SubscriptionAdmin {
             case "PLAY_DROP_NO_REASON" -> "Google charged a purchase the salon dropped before Clozest kept why. Check "
                     + "in Play Console whether a plan change replaced it: if not, refund the order there (revoke). "
                     + "Then mark it done.";
+            case "PAID_FOR_FREE_DAYS" -> "The salon paid for days we gave it free. Give the whole amount back: a Razorpay payment (pay_...) "
+                    + "in Razorpay's dashboard, a Google order (GPA...) in Play Console \u203a Order management, without revoke. Tell the "
+                    + "owner. Then mark it done.";
             default -> "Look into it, then mark it done.";
         };
     }

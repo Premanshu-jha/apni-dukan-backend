@@ -15,3 +15,8 @@ CREATE TABLE salon_free_days (
     CONSTRAINT ck_salon_free_days_override CHECK (new_customers = 0 OR override_reason IS NOT NULL),
     CONSTRAINT ck_salon_free_days_until CHECK (trial_until > trial_before)
 );
+
+-- A payment that arrives for such days goes on the admin's "By hand" list (V246). Every kind of the list, with the new one.
+ALTER TABLE payment_attention DROP CONSTRAINT payment_attention_kind_check,
+    ADD CONSTRAINT payment_attention_kind_check CHECK (kind IN ('CHARGE_NO_SALON', 'CHARGE_GONE_SHOP_UNKNOWN', 'CHARGE_CLOSED_NO_PAYMENT',
+        'PLAY_DROP_NO_REASON', 'CAPTURE_FAILED', 'PLAY_ORDER_REFUND_FAILED', 'PLAY_REFUND_REPORT', 'PLAY_REPORT', 'PAID_FOR_FREE_DAYS'));

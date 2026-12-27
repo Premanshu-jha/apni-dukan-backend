@@ -60,6 +60,8 @@ public final class SecurityAlerts {
         PLAY_REVIEW(10), SUPPORT_ACCOUNT_DELETION(30),
         /** Deepak's 2: refunds or AutoPay cancels stuck (a digest, itself at most once every 6 hours). */
         PAYMENTS_WAITING(2),
+        /** A salon paid for days we gave it free: which payment to give back. */
+        PAID_FOR_FREE_DAYS(20),
         /** One support email's copy didn't reach the support inbox (see InboundCopyAlert). */
         SUPPORT_INBOX(1),
         /** Several different ones within an hour: the inbox gets nothing. */
@@ -120,7 +122,7 @@ public final class SecurityAlerts {
             case WHATSAPP_WEBHOOK -> "The WhatsApp webhook keeps getting a wrong secret.";
             case WHATSAPP_REPORTS -> "No WhatsApp delivery reports for 6 hours.";
             case WHATSAPP_HELD -> "A salon's WhatsApp thank-yous are held for a check.";
-            case ADMIN_SIGN_IN, PAYMENTS_WAITING -> null;
+            case ADMIN_SIGN_IN, PAYMENTS_WAITING, PAID_FOR_FREE_DAYS -> null;
         };
     }
 

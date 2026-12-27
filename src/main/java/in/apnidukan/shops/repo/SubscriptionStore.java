@@ -342,6 +342,16 @@ public class SubscriptionStore {
                 Timestamp.class, subscriptionId).stream().findFirst().map(Timestamp::toInstant);
     }
 
+    /** A subscription of the salon whose cancel was asked; {@code confirmed}: Razorpay cancelled it. */
+    public record Stopped(String subscriptionId, boolean confirmed) {
+    }
+
+    /** The newest {@code limit} of them, any age. */
+    public List<Stopped> stopped(UUID shopId, int limit) {
+        return jdbc.query("SELECT subscription_id, confirmed_at IS NOT NULL FROM razorpay_cancellations WHERE shop_id = ? "
+                + "ORDER BY wanted_at DESC, subscription_id LIMIT ?", (rs, i) -> new Stopped(rs.getString(1), rs.getBoolean(2)), shopId, limit);
+    }
+
     /**
      * Takes the digest of this kind to send now: true when none went since {@code before} (one statement, so two
      * servers never both send it).
@@ -529,12 +539,13 @@ public class SubscriptionStore {
 
     /**
      * The trial ends at {@code trialEnds}, the row locked (a test salon set up for Razorpay's reviewer). A checkout
-     * opened before and not approved (CREATED) is dropped: its first charge was the old trial's end.
+     * opened before and not approved (CREATED) is dropped: its first charge was the old trial's end. So is one Razorpay is being asked for
+     * right now ({@link #saveCreated} finds its mark gone).
      */
     public void setTrialEnd(Row row, Instant trialEnds, Instant now) {
         Instant access = row.paidUntil() != null && row.paidUntil().isAfter(trialEnds) ? row.paidUntil() : trialEnds;
         jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, bookable_until = ?, notice_level = 0, "
-                        + "notice_for = NULL, "
+                        + "notice_for = NULL, creating_since = NULL, "
                         + "razorpay_subscription_id = CASE WHEN razorpay_status = 'CREATED' THEN NULL "
                         + "ELSE razorpay_subscription_id END, "
                         + "subscription_made_at = CASE WHEN razorpay_status = 'CREATED' THEN NULL "
@@ -880,12 +891,12 @@ public class SubscriptionStore {
 
     /**
      * Deepak's 1: something only a person can finish, met where nothing else keeps it (payment_attention, V246): on
-     * the admin's By hand list until someone marks it done. Once per (kind, refId). In the caller's transaction.
+     * the admin's By hand list until someone marks it done. Once per (kind, refId): false when it was there. In the caller's transaction.
      */
-    public void needsAttention(String kind, String refId, UUID shopId, String detail, Instant now) {
-        jdbc.update("INSERT INTO payment_attention (kind, ref_id, shop_id, detail, created_at) VALUES (?, ?, ?, ?, ?) "
+    public boolean needsAttention(String kind, String refId, UUID shopId, String detail, Instant now) {
+        return jdbc.update("INSERT INTO payment_attention (kind, ref_id, shop_id, detail, created_at) VALUES (?, ?, ?, ?, ?) "
                 + "ON CONFLICT (kind, ref_id) DO NOTHING", kind, refId, shopId,
-                detail == null || detail.length() <= 300 ? detail : detail.substring(0, 300), ts(now));
+                detail == null || detail.length() <= 300 ? detail : detail.substring(0, 300), ts(now)) == 1;
     }
 
     /** Deepak's 3: the owner stopped AutoPay in the app: a line on the salon's timeline (shop_events). */
