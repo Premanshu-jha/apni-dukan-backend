@@ -301,7 +301,7 @@ public class AuthController {
     }
 
     private TokenResponse tokens(AuthTokens t, HttpServletRequest request) {
-        return TokenResponse.from(t, consent(t.user(), request), numberSeen.byCustomers(t.user().getId()));
+        return TokenResponse.from(t, consent(t.user(), request), numberSeen.byCustomers(t.membership()));
     }
 
     private AuthResponses.Consent consent(User user) {

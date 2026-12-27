@@ -2740,7 +2740,8 @@ all of them: "change number" in either app (`AuthService.changePhone`), "lost ph
 owns a salon (`AdminTeamService.edit`). Each writes one `SALON_NUMBER_CHANGED` in the change's own transaction (in the salon app's list and by push,
 in his language, without the number), only if customers see that number, "Show my number" of before included; a refused try or a second one writes none.
 The email about the change says it too, in English as the rest of it. **`user.customersSeePhone`**, in every answer with the person in it, lets both
-apps say it before the codes go out: one read by key more for everybody, about five for a salon's owner. After "lost phone" it is in that answer;
+apps say it before the codes go out: a refresh or a sign-in reads nothing more for
+it unless he owns a salon (about five reads by key); `GET /auth/me` reads the membership. After "lost phone" it is in that answer;
 before, nothing is said, as whoever asks isn't signed in.
 
 **Taken back completely (V315).** He writes to us; our team takes the number off (`SalonChecksDesk.takeNumberOff`). The one customers see and the one
