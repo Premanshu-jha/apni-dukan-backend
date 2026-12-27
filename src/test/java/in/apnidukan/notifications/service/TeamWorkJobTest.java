@@ -65,6 +65,20 @@ class TeamWorkJobTest {
         assertThat(told).containsExactly("Thing 1", "Thing 1", "Thing 2");
     }
 
+    @Test
+    void whatIsToldLaterIsntRememberedAsTold() {
+        Work later = new Work("TEAM_A", 2) {
+            @Override
+            public List<Item> waiting(Team team, Instant now) {
+                return super.waiting(team, now).stream().map(i -> new Item(i.userId(), i.kind(), i.item(), i.mark(), i.readUpTo(), i.known(),
+                        i.title(), i.body(), i.url(), true)).toList();
+            }
+        };
+        assertThat(round(later)).isZero();
+        org.mockito.Mockito.verify(store).remember(org.mockito.ArgumentMatchers.eq(Map.of()), any());
+        assertThat(round(new Work("TEAM_A", 2))).as("once it may be told").isEqualTo(2);
+    }
+
     private int round(TeamWork... work) {
         return new TeamWorkJob(List.of(work), store, notifications, null, TransactionOperations.withoutTransaction(),
                 Clock.fixed(Instant.parse("2026-12-19T06:30:00Z"), ZoneOffset.UTC), true).runOnce();

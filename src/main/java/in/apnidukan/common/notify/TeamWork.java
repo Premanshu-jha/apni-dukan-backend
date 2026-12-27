@@ -40,9 +40,14 @@ public interface TeamWork {
      * @param known    they know already (they have it open): not told, but remembered
      * @param title    no phone, email, or words anyone wrote; at most a first name or the salon's name
      * @param url      the admin website's page to open
+     * @param later    it waits, but isn't told now (something else says it for all): told once this is false again
      */
     record Item(UUID userId, String kind, String item, long mark, long readUpTo, boolean known, String title,
-                String body, String url) {
+                String body, String url, boolean later) {
+
+        public Item(UUID userId, String kind, String item, long mark, long readUpTo, boolean known, String title, String body, String url) {
+            this(userId, kind, item, mark, readUpTo, known, title, body, url, false);
+        }
     }
 
     /** See {@link #summary}. */

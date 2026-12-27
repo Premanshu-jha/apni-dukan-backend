@@ -31,3 +31,13 @@ CREATE INDEX ix_booking_alerts_check ON booking_alerts (queued_at, appointment_i
 CREATE INDEX ix_booking_alerts_shop ON booking_alerts (shop_id) WHERE over IS NULL;
 CREATE INDEX ix_booking_alerts_missed ON booking_alerts (missed_at) WHERE missed_at IS NOT NULL;
 CREATE INDEX ix_booking_alerts_old ON booking_alerts (queued_at);
+
+-- "Nobody answers": our team saw the number of such a booking's customer. In the team's change log, the list of V160 with the new event
+-- (a few rows a day: checked at once).
+ALTER TABLE admin_events DROP CONSTRAINT admin_events_event_check,
+    ADD CONSTRAINT admin_events_event_check CHECK (event IN ('ADMIN_ADDED', 'ADMIN_REMOVED',
+    'ADMIN_EDITED', 'TEST_PHONE_ADDED', 'TEST_PHONE_REMOVED', 'TEST_EMAIL_ADDED', 'TEST_EMAIL_REMOVED',
+    'TEST_MODE_ON', 'TEST_MODE_OFF', 'APP_RELEASE_PULLED', 'APP_RELEASE_RESTORED', 'APP_SETTINGS_CHANGED',
+    'ANALYTICS_SETTINGS_CHANGED', 'APP_RELEASE_URGENT', 'APP_RELEASE_NOT_URGENT', 'WALK_IN_NUMBER_LOOKUP',
+    'WALK_IN_NUMBER_DELETED', 'ACCOUNT_DELETION_CHECKED', 'ACCOUNT_DELETED_BY_SUPPORT', 'PLAY_REVIEW_SIGN_IN',
+    'CUSTOMER_NUMBER_SHOWN'));

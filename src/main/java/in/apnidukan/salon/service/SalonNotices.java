@@ -472,6 +472,17 @@ public class SalonNotices {
         }).toList());
     }
 
+    /** Missed, and nobody of the salon had known of it: as above. */
+    public void missedNotKnown(List<Appointment> bookings, java.util.function.Function<UUID, ShopCard> salonOf, Instant now) {
+        notifications.cancelPendingAll(bookings.stream().map(Appointment::id).toList());
+        notifications.queueAll(bookings.stream().map(a -> {
+            ShopCard salon = salonOf.apply(a.shopId());
+            return new Notice(a.customerId(), "CANT_FIND_NOT_COUNTED", a.id(), now, "This doesn't count as missed", "Your booking at "
+                    + TIME.format(a.startsAt()) + " hadn't reached " + salon.name() + " in time, so it doesn't count as missed.", url(a), Map.of())
+                    .in("BOOKING_NOT_KNOWN_NOT_COUNTED", Map.of("salon", salon.name(), "time", TIME.format(a.startsAt())));
+        }).toList());
+    }
+
     /** He gave a service a name for children: its photos left his page. */
     public void photosOfChildren(UUID owner, UUID serviceId, String service, Instant now) {
         notifications.queue(new Notice(owner, "SALON_WORK_PHOTO_KIDS", serviceId, now, "Photos left your page", "Photos of anyone under 18 can't be "

@@ -23,8 +23,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Tells each support person and super admin, on the admin website, of a booking that reached no phone of the salon: once a booking, or
- * once for all while many salons are hit ({@link BookingAlerts.Trouble}). Never a number: those are on the page.
+ * Tells each support person and super admin, on the admin website, of a booking that reached no phone of the salon: once a booking and
+ * again an hour before it while nobody has called ({@link BookingAlerts#rang}), or once for all while many salons are hit
+ * ({@link BookingAlerts.Trouble}). Never a number: those are on the page.
  */
 @Component
 public class BookingAlertTeamWork implements TeamWork {
@@ -65,15 +66,16 @@ public class BookingAlertTeamWork implements TeamWork {
         BookingAlerts.Trouble trouble = alerts.trouble(now);
         Map<UUID, ShopCard> salons = shops.findAll(all.stream().map(Missed::shopId).collect(Collectors.toSet()));
         for (Missed m : all) {
-            if (BookingAlerts.ringsFrom(m).isAfter(now)) {
+            Instant rang = BookingAlerts.rang(m, now);
+            if (rang == null) {
                 continue;
             }
-            long mark = m.since().toEpochMilli();
+            long mark = rang.toEpochMilli();
             ShopCard s = salons.get(m.shopId());
             String name = LockScreenName.of(s == null ? null : s.name(), 40, "a salon");
             String body = (m.moved() ? "A booking moved to " : "A booking for ") + when(m.startsAt(), now) + " reached no phone there.";
-            people.forEach(p -> out.add(new Item(p, MISSED, m.bookingId().toString(), mark, mark - 1, trouble.covers(m), "Call " + name + " now",
-                    body, PAGE)));
+            people.forEach(p -> out.add(new Item(p, MISSED, m.bookingId().toString(), mark, mark - 1, false, "Call " + name + " now",
+                    body, PAGE, trouble.covers(m, now))));
         }
         if (trouble.any()) {
             // Its mark is when it was last told: told again once that is 3 hours ago

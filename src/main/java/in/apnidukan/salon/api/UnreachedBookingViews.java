@@ -31,15 +31,20 @@ public final class UnreachedBookingViews {
     /**
      * @param publicNumber the one customers see; may be null
      * @param ownerNumber  the one the owner signs in with
+     * @param customerName the customer's first name; null: none given
      * @param moved        the salon knew of it, but not of this time
      * @param since        when we found out
      */
     public record Unreached(UUID bookingId, UUID salonId, long shopCode, String salonName, String area, String city, String publicNumber,
-                            String ownerName, String ownerNumber, String bookingNo, Instant startsAt, List<String> services, String barber,
+                            String ownerName, String ownerNumber, String bookingNo, Instant startsAt, List<String> services, String barber, String customerName,
                             Instant bookedAt, boolean moved, Why why, Instant since) {
         public Unreached {
             services = List.copyOf(services);
         }
+    }
+
+    /** @param name her first name; null: none given */
+    public record CustomerNumber(String name, String phone) {
     }
 
     public record Called(@NotEmpty @Size(max = 50) List<@NotNull UUID> bookingIds) {

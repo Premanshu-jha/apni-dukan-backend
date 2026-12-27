@@ -7,8 +7,11 @@ import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.ShopMemberships.Member;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.context.UserDirectory.Person;
+import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Fate;
+import in.apnidukan.common.security.RateLimiter;
+import in.apnidukan.salon.api.UnreachedBookingViews.CustomerNumber;
 import in.apnidukan.salon.api.UnreachedBookingViews.NotSending;
 import in.apnidukan.salon.api.UnreachedBookingViews.Unreached;
 import in.apnidukan.salon.api.UnreachedBookingViews.UnreachedBookings;
@@ -21,8 +24,11 @@ import in.apnidukan.salon.repo.BookingAlertStore.Recent;
 import in.apnidukan.salon.repo.BookingAlertStore.Watched;
 import in.apnidukan.salon.repo.BookingAlertStore.Why;
 import in.apnidukan.salon.repo.SalonStaffRepository;
+import in.apnidukan.salon.repo.SupportLog;
 import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -60,9 +66,22 @@ public class BookingAlerts {
     static final int LISTED = 50;
     static final int BATCH = 500;
     static final Duration KEEP = Duration.ofDays(45);
-    /** Within an hour so many salons refused by a push service, or so many of any kind: it is our side, and one message tells it. */
+    /**
+     * Within an hour so many salons refused by a push service, or so many of any kind that are more than one in {@link #ONE_IN} of the
+     * bookings made: it is our side, and one message tells it. (Some salons are always without a phone that rings: with many salons a
+     * number alone would be reached on every normal day.)
+     */
     static final int REFUSED_SALONS = 3;
     static final int MANY_SALONS = 10;
+    static final int ONE_IN = 4;
+    /** This near its time a booking always rings by itself, whatever else is told. */
+    static final Duration URGENT = Duration.ofHours(2);
+    /** While nobody has called, it rings again so long before its time, unless it rang just before that. */
+    static final Duration LAST_CALL = Duration.ofHours(1);
+    private static final Duration JUST_RANG = Duration.ofMinutes(15);
+    /** The customer's number is for a visit that is near: our team tells her not to set out. */
+    static final Duration NUMBER_FROM = Duration.ofHours(3);
+    static final int NUMBERS_PER_HOUR = 30;
     static final Duration TOGETHER = Duration.ofHours(1);
     private static final LocalTime NIGHT = LocalTime.of(22, 0);
     private static final LocalTime MORNING = LocalTime.of(8, 0);
@@ -78,11 +97,15 @@ public class BookingAlerts {
     private final WorkPhotoStore codes;
     private final AppointmentStore appointments;
     private final SalonStaffRepository staff;
+    private final RateLimiter limits;
+    private final SupportLog log;
     private final Clock clock;
 
     BookingAlerts(BookingAlertStore store, Notifications notifications, BackgroundTasks background, SalonPageDesk desk, ShopDirectory shops,
                   @Lazy ShopMemberships memberships, UserDirectory users, PublicNumberRule numbers, WorkPhotoStore codes,
-                  AppointmentStore appointments, SalonStaffRepository staff, Clock clock) {
+                  AppointmentStore appointments, SalonStaffRepository staff, RateLimiter limits, SupportLog log, Clock clock) {
+        this.limits = limits;
+        this.log = log;
         this.store = store;
         this.notifications = notifications;
         this.background = background;
@@ -176,14 +199,30 @@ public class BookingAlerts {
             return refused || all;
         }
 
-        boolean covers(Missed m) {
-            return all || refused && m.why() == Why.NOT_SENT;
+        /** Said by the message for all: until this is over, or its time is near. */
+        boolean covers(Missed m, Instant now) {
+            return !urgent(m, now) && (all || refused && m.why() == Why.NOT_SENT);
         }
     }
 
     Trouble trouble(Instant now) {
         Recent r = store.recent(now.minus(TOGETHER));
-        return new Trouble(r.refusedSalons() >= REFUSED_SALONS, r.salons() >= MANY_SALONS, r);
+        return new Trouble(r.refusedSalons() >= REFUSED_SALONS, r.salons() >= MANY_SALONS && r.bookings() * ONE_IN > store.booked(now.minus(
+                TOGETHER)), r);
+    }
+
+    static boolean urgent(Missed m, Instant now) {
+        return m.startsAt().isBefore(now.plus(URGENT));
+    }
+
+    /** The latest moment up to now at which our team is told of it; null: not yet. */
+    static Instant rang(Missed m, Instant now) {
+        Instant first = ringsFrom(m);
+        Instant last = m.startsAt().minus(LAST_CALL);
+        if (!now.isBefore(last) && last.isAfter(first.plus(JUST_RANG))) {
+            return last;
+        }
+        return now.isBefore(first) ? null : first;
     }
 
     /** At night nobody can call a salon: it waits until 8, or an hour before the booking. */
@@ -214,7 +253,9 @@ public class BookingAlerts {
                     .ifPresent(o -> owners.put(shop, o));
             publicNumbers.put(shop, numbers.shown(shop));
         }
-        Map<UUID, Person> people = owners.isEmpty() ? Map.of() : users.find(new HashSet<>(owners.values()));
+        Set<UUID> ids = new HashSet<>(owners.values());
+        shown.forEach(m -> ids.add(m.customerId()));
+        Map<UUID, Person> people = ids.isEmpty() ? Map.of() : users.find(ids);
         Map<UUID, List<BookedService>> services = appointments.services(shown.stream().map(Missed::bookingId).toList());
         Map<UUID, String> barbers = staff.findAllById(shown.stream().map(Missed::staffId).filter(Objects::nonNull).collect(Collectors.toSet()))
                 .stream().collect(Collectors.toMap(SalonStaff::getId, SalonStaff::getName));
@@ -225,7 +266,7 @@ public class BookingAlerts {
             return new Unreached(m.bookingId(), m.shopId(), shopCodes.getOrDefault(m.shopId(), 0L), salon.name(), salon.area(), salon.city(),
                     publicNumbers.get(m.shopId()), owner == null ? null : owner.name(), owner == null ? null : owner.phone(), m.bookingNo(),
                     m.startsAt(), services.getOrDefault(m.bookingId(), List.of()).stream().map(BookedService::name).toList(),
-                    barbers.get(m.staffId()), m.bookedAt(), m.moved(), m.why(), m.since());
+                    barbers.get(m.staffId()), firstName(people.get(m.customerId())), m.bookedAt(), m.moved(), m.why(), m.since());
         }).toList(), all.size() > LISTED, t.any() ? new NotSending(t.recent().salons(), t.recent().bookings()) : null);
     }
 
@@ -235,6 +276,49 @@ public class BookingAlerts {
         desk.requireSupport(adminId);
         store.called(bookingIds, adminId, now());
         return list(adminId);
+    }
+
+    /**
+     * "Nobody answers": the number of the customer of a booking on this list that is near, so our team can say that the salon doesn't know
+     * of it. Every look is in the team's change log and in the booking's own history.
+     */
+    @Transactional
+    public CustomerNumber customerNumber(UUID adminId, UUID bookingId) {
+        desk.requireSupport(adminId);
+        Instant now = now();
+        BookingAlertStore.Waiting w = store.waiting(bookingId, now.minus(SalonDayService.LATE_ALLOWANCE)).orElseThrow(() -> new ApiException(
+                HttpStatus.CONFLICT, "NOT_WAITING", "This booking isn't on the list any more."));
+        Instant from = w.startsAt().minus(NUMBER_FROM);
+        if (now.isBefore(from)) {
+            throw new ApiException(HttpStatus.CONFLICT, "TOO_EARLY", "The customer's number is shown from 3 hours before the visit. Try the salon "
+                    + "again until then.", Map.of("from", from.toString()));
+        }
+        requireLeft("unreached-number:" + adminId);
+        Person customer = users.find(Set.of(w.customerId())).get(w.customerId());
+        if (customer == null || customer.phone() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "NOT_WAITING", "This booking isn't on the list any more.");
+        }
+        log.record(adminId, "CUSTOMER_NUMBER_SHOWN", "a booking that reached nobody at the salon", now);
+        appointments.event(bookingId, now, adminId, "NUMBER_SHOWN", "nobody at the salon answered our team");
+        return new CustomerNumber(firstName(customer), customer.phone());
+    }
+
+    private void requireLeft(String key) {
+        boolean allowed;
+        try {
+            allowed = limits.tryHit(key, NUMBERS_PER_HOUR, Duration.ofHours(1));
+        } catch (DataAccessException redisDown) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY", "We're having a short problem. Try again in a few seconds.")
+                    .retryAfter(5);
+        }
+        if (!allowed) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "Too many numbers in the last hour. Please try again a "
+                    + "little later.").retryAfter(limits.secondsLeft(key));
+        }
+    }
+
+    private static String firstName(Person p) {
+        return p == null || p.name() == null || p.name().isBlank() ? null : p.name().strip().split("\\s+")[0];
     }
 
     private Instant now() {

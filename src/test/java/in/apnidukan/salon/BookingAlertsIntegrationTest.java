@@ -238,6 +238,99 @@ class BookingAlertsIntegrationTest extends SalonPageTestBase {
     }
 
     @Test
+    void itRingsAndIsMailedAgainAnHourBeforeWhileNobodyHasCalled() {
+        browser(support, "support");
+        String one = book(START, asha);
+        String two = book(START.plus(Duration.ofHours(1)), person());
+        round();
+        assertThat(teamPushes()).hasSize(2);
+        assertThat(CapturingSenders.EMAILS_SENT).containsEntry(BOSS_EMAIL, 1);
+        ok(post("/admin/unreached-bookings/called", map("bookingIds", List.of(two)), support));
+        CLOCK.set(START.minus(Duration.ofMinutes(61)));
+        round();
+        assertThat(teamPushes()).hasSize(2);
+        CLOCK.set(START.minus(Duration.ofMinutes(60)));
+        round();
+        round();
+        assertThat(teamPushes()).hasSize(3).last().satisfies(p -> assertThat(p).contains("2:30 PM (in 1 hour)"));
+        assertThat(CapturingSenders.EMAILS_SENT).containsEntry(BOSS_EMAIL, 2);
+        assertThat(CapturingSenders.LAST_EMAIL.get(BOSS_EMAIL)).contains("2:30 PM (in 1 hour)").doesNotContain("3:30 PM");
+        CLOCK.set(START.minus(Duration.ofMinutes(30)));
+        round();
+        assertThat(teamPushes()).as("never a third time: " + one).hasSize(3);
+        assertThat(CapturingSenders.EMAILS_SENT).containsEntry(BOSS_EMAIL, 2);
+    }
+
+    // ---------- nobody answers ----------
+
+    @Test
+    void whenNobodyAnswersTheCustomersNumberIsShownForANearVisitAndEveryLookIsLogged() {
+        jdbc.update("UPDATE users SET name = 'Asha Reddy' WHERE id = ?", asha);
+        String id = book(START.plus(Duration.ofHours(1)), asha);
+        String path = "/admin/unreached-bookings/" + id + "/customer-number";
+        assertThat(post(path, null, support).code()).as("nobody knows yet whether it arrived").isEqualTo("NOT_WAITING");
+        round();
+        assertThat(field(bookings().get(0), "customerName")).isEqualTo("Asha");
+        assertThat(ok(get("/admin/unreached-bookings", support)).toString()).doesNotContain(phone(asha));
+        Reply early = post(path, null, support);
+        assertThat(early.code()).as("in 3 and a half hours").isEqualTo("TOO_EARLY");
+        assertThat(early.text()).contains(NOW.plus(Duration.ofMinutes(30)).toString());
+        CLOCK.set(NOW.plus(Duration.ofMinutes(30)));
+        assertThat(ok(post(path, null, support))).isEqualTo(map("name", "Asha", "phone", phone(asha)));
+        assertThat(count("admin_events WHERE event = 'CUSTOMER_NUMBER_SHOWN' AND by_user = '" + support + "' AND phone IS NULL")).isEqualTo(1);
+        assertThat(count("appointment_events WHERE event = 'NUMBER_SHOWN' AND appointment_id = '" + id + "'")).isEqualTo(1);
+        UUID agent = person();
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE id = ?", agent);
+        assertThat(post(path, null, agent).code()).isEqualTo("SUPPORT_ONLY");
+        assertThat(post(path, null, owner).status()).isIn(403, 404);
+        ok(post("/admin/unreached-bookings/called", map("bookingIds", List.of(id)), support));
+        assertThat(post(path, null, support).code()).isEqualTo("NOT_WAITING");
+        assertThat(count("admin_events WHERE event = 'CUSTOMER_NUMBER_SHOWN'")).isEqualTo(1);
+    }
+
+    @Test
+    void aBookingNobodyThereKnewOfIsNeverHeldAgainstTheCustomer() {
+        // Missed, marked by itself
+        book(START, asha);
+        round();
+        CLOCK.set(START.plus(Duration.ofMinutes(11)));
+        autoEnd.runOnce();
+        assertThat(count("appointments WHERE status = 'NO_SHOW'")).isEqualTo(1);
+        assertThat(count("customer_strikes")).isZero();
+        assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'CANT_FIND_NOT_COUNTED'", String.class))
+                .isEqualTo("Your booking at 2:30 PM hadn't reached New Look in time, so it doesn't count as missed.");
+        // The salon opens the app only after it began, and taps No-show
+        Instant next = START.plus(Duration.ofHours(1));
+        String late = book(next, asha);
+        round();
+        CLOCK.set(next.plus(Duration.ofMinutes(9)));
+        ok(get("/salon/day", owner));
+        eventually(0);
+        CLOCK.set(next.plus(Duration.ofMinutes(10)));
+        ok(post("/salon/appointments/" + late + "/no-show", null, owner));
+        assertThat(count("customer_strikes")).isZero();
+        assertThat(count("appointment_events WHERE event = 'NO_SHOW' AND detail LIKE 'not counted: nobody at the salon knew%'")).isEqualTo(1);
+    }
+
+    @Test
+    void cancelledLateItDoesntCountEitherAndOnceSomebodyThereKnowsItDoes() {
+        String id = book(START, asha);
+        round();
+        CLOCK.set(START.minus(Duration.ofMinutes(20)));
+        assertThat(field(ok(post("/bookings/" + id + "/cancel", null, asha)), "countedAsLate")).isEqualTo(false);
+        assertThat(count("customer_strikes")).isZero();
+        // Our team spoke to them before it began: as any other booking
+        String called = book(START.plus(Duration.ofHours(2)), asha);
+        round();
+        ok(post("/admin/unreached-bookings/called", map("bookingIds", List.of(called)), support));
+        CLOCK.set(START.plus(Duration.ofMinutes(131)));
+        autoEnd.runOnce();
+        assertThat(count("customer_strikes WHERE kind = 'NO_SHOW'")).isEqualTo(1);
+    }
+
+    @Autowired in.apnidukan.salon.service.AutoEndJob autoEnd;
+
+    @Test
     void atNightNobodyIsWokenBeforeTheSalonCanBeCalled() {
         browser(support, "support");
         CLOCK.set(Instant.parse("2026-12-30T18:00:00Z"));   // 11:30 PM
@@ -298,6 +391,14 @@ class BookingAlertsIntegrationTest extends SalonPageTestBase {
         assertThat(count("booking_alerts WHERE why = 'NO_PHONE'")).isEqualTo(1);
         assertThat(CapturingSenders.EMAILS_SENT).containsEntry(BOSS_EMAIL, 1);
         assertThat(count("notification_jobs WHERE type = 'TEAM_NOT_REACHED'")).isEqualTo(1);
+        // Less than 2 hours to go: each rings by itself, though it is our side (four at once are one notification), and is mailed at once
+        CLOCK.set(NOW.plus(Duration.ofMinutes(31)));
+        teamJob.runOnce();
+        job.runOnce();
+        assertThat(count("notification_jobs WHERE type = 'TEAM_NOT_REACHED'")).isEqualTo(2);
+        assertThat(jdbc.queryForList("SELECT body FROM notification_jobs WHERE type = 'TEAM_NOT_REACHED'", String.class))
+                .contains("4 bookings reached no phone.");
+        assertThat(CapturingSenders.EMAILS_SENT).containsEntry(BOSS_EMAIL, 2);
     }
 
     @Test

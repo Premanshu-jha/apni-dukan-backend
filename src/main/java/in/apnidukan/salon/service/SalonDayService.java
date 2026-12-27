@@ -50,6 +50,7 @@ import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.domain.StaffShift;
 import in.apnidukan.salon.domain.StrikeKind;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.BookingAlertStore;
 import in.apnidukan.salon.repo.CustomerStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
@@ -199,6 +200,7 @@ public class SalonDayService {
     private final CantFind cantFind;
     /** A booking on the salon's screen is seen: our team needn't call about it. */
     private final BookingAlerts alerts;
+    private final BookingAlertStore bookingAlerts;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
@@ -207,7 +209,8 @@ public class SalonDayService {
                            SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
                            WalkInWhatsApp whatsApp, in.apnidukan.salon.repo.BirthdayStore birthdays,
                            SalonFeatures features, Loyalty loyalty, SalonOfferService offers, CantFind cantFind,
-                           BookingAlerts alerts, Clock clock) {
+                           BookingAlerts alerts, BookingAlertStore bookingAlerts, Clock clock) {
+        this.bookingAlerts = bookingAlerts;
         this.alerts = alerts;
         this.cantFind = cantFind;
         this.offers = offers;
@@ -1041,11 +1044,15 @@ public class SalonDayService {
             throw changed();
         }
         boolean letOff = false;
+        boolean notKnown = false;
         if (a.isBooking()) {
-            // Given to somebody else than the woman they chose, on the salon's word alone; or nobody answered that they can't find the
+            // It had reached nobody of the salon when it began: the customer may have stood at the door. Given to somebody else than the woman they chose, on the salon's word alone; or nobody answered that they can't find the
             // salon: it doesn't count. Else dated at the booking's start, not when staff pressed the button (it may be pressed late)
-            letOff = !a.missNeverCounts() && !cantFind.letOff(List.of(a), now).isEmpty();
-            if (a.missNeverCounts()) {
+            notKnown = !a.missNeverCounts() && !bookingAlerts.notKnown(List.of(a.id())).isEmpty();
+            letOff = !notKnown && !a.missNeverCounts() && !cantFind.letOff(List.of(a), now).isEmpty();
+            if (notKnown) {
+                notices.missedNotKnown(List.of(a), this::salonCard, now);
+            } else if (a.missNeverCounts()) {
                 notices.missedAfterGiven(List.of(a), this::salonCard, now);
             } else if (letOff) {
                 notices.missedNotCounted(List.of(a), this::salonCard, now);
@@ -1054,13 +1061,14 @@ public class SalonDayService {
                 notices.noShow(a, salonCard(c.shopId()), now);
             }
         }
-        appointments.event(a.id(), now, c.userId(), "NO_SHOW", a.missNeverCounts() ? NOT_COUNTED_GIVEN
+        appointments.event(a.id(), now, c.userId(), "NO_SHOW", notKnown ? NOT_COUNTED_NOT_KNOWN : a.missNeverCounts() ? NOT_COUNTED_GIVEN
                 : letOff ? NOT_COUNTED : null);
         return salonView(c, appointments.find(a.id()).orElseThrow());
     }
 
     /** The history's note for a missed booking without a strike. */
     static final String NOT_COUNTED = "not counted: nobody answered 'I can't find the salon'";
+    static final String NOT_COUNTED_NOT_KNOWN = "not counted: nobody at the salon knew of the booking";
     static final String NOT_COUNTED_GIVEN = "not counted: chose a woman, and the salon gave it to someone else";
 
     @Transactional
@@ -1168,14 +1176,20 @@ public class SalonDayService {
         // A booking from more than a day ago (left from before the automatic no-show existed, or the job was
         // stopped for a day) is closed quietly: no strike or message that late
         List<Appointment> told = missed.stream().filter(a -> a.isBooking() && a.startsAt().isAfter(recent)).toList();
+        // Reached nobody of the salon before it began (BookingAlertStore.notKnown): nothing counts against the customer
+        Set<UUID> notKnown = bookingAlerts.notKnown(told.stream().filter(a -> !a.missNeverCounts()).map(Appointment::id).toList());
         List<Appointment> given = told.stream().filter(Appointment::missNeverCounts).toList();
-        Set<UUID> letOff = cantFind.letOff(told.stream().filter(a -> !a.missNeverCounts()).toList(), now);
-        List<Appointment> struck = told.stream().filter(a -> !letOff.contains(a.id()) && !a.missNeverCounts()).toList();
+        Set<UUID> letOff = cantFind.letOff(told.stream().filter(a -> !a.missNeverCounts() && !notKnown.contains(a.id())).toList(), now);
+        List<Appointment> struck = told.stream().filter(a -> !letOff.contains(a.id()) && !a.missNeverCounts() && !notKnown.contains(a.id())).toList();
         strikes.addAll(struck, StrikeKind.NO_SHOW);
         Map<UUID, ShopCard> salons = new HashMap<>();   // once per salon in the batch
         notices.noShows(struck, shopId -> salons.computeIfAbsent(shopId, this::salonCard), now);
         if (!given.isEmpty()) {
             notices.missedAfterGiven(given, shopId -> salons.computeIfAbsent(shopId, this::salonCard), now);
+        }
+        if (!notKnown.isEmpty()) {
+            notices.missedNotKnown(told.stream().filter(a -> notKnown.contains(a.id())).toList(),
+                    shopId -> salons.computeIfAbsent(shopId, this::salonCard), now);
         }
         if (!letOff.isEmpty()) {
             notices.missedNotCounted(told.stream().filter(a -> letOff.contains(a.id())).toList(),

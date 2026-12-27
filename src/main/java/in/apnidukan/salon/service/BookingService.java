@@ -68,6 +68,7 @@ import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.domain.Shift;
 import in.apnidukan.salon.domain.StrikeKind;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.BookingAlertStore;
 import in.apnidukan.salon.repo.EarlierSlotAlertStore;
 import in.apnidukan.salon.repo.PriceAnswerStore;
 import in.apnidukan.salon.repo.RatingStore;
@@ -168,6 +169,7 @@ public class BookingService {
     private final SalonCalendar calendar;
     private final AppointmentStore appointments;
     private final StrikeStore strikes;
+    private final BookingAlertStore bookingAlerts;
     private final SalonAccessStore salonAccess;
     private final StartCodes codes;
     private final SalonNotices notices;
@@ -211,7 +213,7 @@ public class BookingService {
     private final in.apnidukan.common.context.SalonLinks links;
 
     public BookingService(ShopDirectory shops, SalonCalendar calendar, AppointmentStore appointments,
-                          StrikeStore strikes, SalonAccessStore salonAccess,
+                          StrikeStore strikes, BookingAlertStore bookingAlerts, SalonAccessStore salonAccess,
                           StartCodes codes, SalonNotices notices, FileRefs files, UserDirectory users, Clock clock,
                           RateLimiter limits, SalonSetups setups, BookingNumbers numbers,
                           EarlierSlotAlertStore alerts, EarlierSlotAlerts earlierSlots, RatingStore ratings,
@@ -259,6 +261,7 @@ public class BookingService {
         this.calendar = calendar;
         this.appointments = appointments;
         this.strikes = strikes;
+        this.bookingAlerts = bookingAlerts;
         this.salonAccess = salonAccess;
         this.codes = codes;
         this.notices = notices;
@@ -1129,8 +1132,8 @@ public class BookingService {
         Instant now = now();
         requireChangeable(a, now);
         CantFind.Sent sent = cantFind.sent(a, now);
-        // Not when nobody answered that they can't find the salon, once in 90 days
-        boolean late = now.isAfter(lateCancelFrom(a, sent)) && !cantFind.letOffCancel(sent, now);
+        // Not when nobody of the salon knows of it yet, nor when nobody answered that they can't find the salon, once in 90 days
+        boolean late = now.isAfter(lateCancelFrom(a, sent)) && bookingAlerts.notKnown(List.of(a.id())).isEmpty() && !cantFind.letOffCancel(sent, now);
         if (!appointments.close(a.id(), AppointmentStatus.CANCELLED_BY_CUSTOMER, null, now)) {
             throw SalonDayService.wrongStatus("It was changed in the meantime. Reload.");
         }
@@ -1731,6 +1734,9 @@ public class BookingService {
                 || a.status() == AppointmentStatus.CANCELLED_BY_CUSTOMER).map(Appointment::id).collect(Collectors.toSet());
         Set<UUID> struck = missed.isEmpty() ? Set.of() : strikes.struck(missed);
         Map<UUID, CantFind.Sent> lost = cantFind.sent(list, now);   // one read, none when all are over long ago
+        // Cancelled now it wouldn't count (cancel() asks the same)
+        Set<UUID> notKnown = bookingAlerts.notKnown(list.stream().filter(a -> a.isBooking() && a.status() == AppointmentStatus.CONFIRMED
+                && now.isBefore(a.startsAt()) && !now.isBefore(a.startsAt().minus(LATE_CANCEL))).map(Appointment::id).toList());
         List<Appointment> changed = list.stream().filter(a -> ahead(a) && a.womanChosen() && a.barberChanged()).toList();
         Set<UUID> women = changed.isEmpty() ? Set.of() : pages.tickedOf(changed.stream().map(Appointment::staffId).toList());
         Set<UUID> notTold = changed.stream().filter(a -> !women.contains(a.staffId())).map(Appointment::id).collect(Collectors.toSet());
@@ -1751,7 +1757,7 @@ public class BookingService {
                     a.startsAt().plus(SalonDayService.LATE_ALLOWANCE), a.status(),
                     a.status() == AppointmentStatus.CONFIRMED ? a.startCode() : null,
                     a.cancelReason(), changeable, movable, a.createdAt(),
-                    sent.cancelWontCount(now) || a.status() == AppointmentStatus.CANCELLED_BY_CUSTOMER && !struck.contains(a.id())
+                    sent.cancelWontCount(now) || notKnown.contains(a.id()) || a.status() == AppointmentStatus.CANCELLED_BY_CUSTOMER && !struck.contains(a.id())
                             && lateCancelFrom(a, sent).isBefore(now) ? a.startsAt() : lateCancelFrom(a, sent),
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),

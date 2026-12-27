@@ -79,13 +79,12 @@ public class BookingAlertJob {
 
     /** Marked only once it went: a server that stops in between sends it twice, never not at all. */
     private void email(Instant now) {
-        List<Missed> fresh = alerts.waiting(now, IN_ONE_EMAIL).stream().filter(m -> !m.emailed() && !BookingAlerts.ringsFrom(m).isAfter(now))
-                .toList();
+        List<Missed> fresh = alerts.waiting(now, IN_ONE_EMAIL).stream().filter(m -> toTell(m, now)).toList();
         if (fresh.isEmpty()) {
             return;
         }
         BookingAlerts.Trouble trouble = alerts.trouble(now);
-        Duration between = trouble.any() ? BETWEEN_TROUBLE_EMAILS : BETWEEN_EMAILS;
+        Duration between = trouble.any() && fresh.stream().noneMatch(m -> BookingAlerts.urgent(m, now)) ? BETWEEN_TROUBLE_EMAILS : BETWEEN_EMAILS;
         if (store.lastEmail(now.minus(BookingAlerts.KEEP)).filter(at -> at.isAfter(now.minus(between))).isPresent()) {
             return;
         }
@@ -100,6 +99,12 @@ public class BookingAlertJob {
         }
     }
 
+    /** Once, and again an hour before its time ({@link BookingAlerts#rang}). */
+    private static boolean toTell(Missed m, Instant now) {
+        Instant rang = BookingAlerts.rang(m, now);
+        return rang != null && (m.emailedAt() == null || m.emailedAt().isBefore(rang));
+    }
+
     private static String subject(List<Missed> fresh, BookingAlerts.Trouble trouble) {
         return trouble.any() ? "Clozest: booking alerts don't reach salons" : fresh.size() == 1
                 ? "Clozest: call a salon, a booking reached no phone there" : "Clozest: " + fresh.size() + " bookings reached no phone";
@@ -111,7 +116,8 @@ public class BookingAlertJob {
         if (trouble.any()) {
             out.append("In the last hour ").append(trouble.recent().bookings()).append(" bookings of ").append(trouble.recent().salons())
                     .append(" salons reached no phone. So many at once is most likely our side: look at the backend's log on Railway (search "
-                            + "for \"push\") and at Firebase. While it lasts, this email comes every 3 hours.\n\n");
+                            + "for \"push\") and at Firebase. While it lasts, this email comes every 3 hours, and "
+                            + "for a visit within 2 hours at once.\n\n");
         }
         out.append("Nobody at the salon knows of ").append(fresh.size() == 1 ? "this booking" : "these bookings").append(" yet:\n");
         for (Missed m : fresh.subList(0, Math.min(LINES, fresh.size()))) {

@@ -7,8 +7,10 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Whether online bookings reached a phone of their salon (booking_alerts, V327). */
@@ -26,8 +28,12 @@ public class BookingAlertStore {
     }
 
     /** A booking of a salon where no phone got it, still to come. */
-    public record Missed(UUID bookingId, UUID shopId, UUID staffId, String bookingNo, Instant startsAt, Instant bookedAt, boolean moved,
-                         Why why, Instant since, boolean emailed) {
+    public record Missed(UUID bookingId, UUID shopId, UUID staffId, UUID customerId, String bookingNo, Instant startsAt, Instant bookedAt, boolean moved,
+                         Why why, Instant since, Instant emailedAt) {
+    }
+
+    /** Whose booking of the list this is, and when: for our team when nobody at the salon answers. */
+    public record Waiting(UUID customerId, Instant startsAt) {
     }
 
     /** How many different salons and bookings were missed since a moment, and salons whose messages a push service refused. */
@@ -127,13 +133,38 @@ public class BookingAlertStore {
 
     /** What our team should call about, the soonest first: bookings that still wait and start after then. */
     public List<Missed> missed(Instant startAfter, int most) {
-        return jdbc.query("SELECT a.id, a.shop_id, a.staff_id, a.booking_no, a.starts_at, a.created_at, b.moved, b.why, b.missed_at, b.emailed_at IS NOT "
-                        + "NULL AS emailed FROM booking_alerts b JOIN appointments a ON a.id = b.appointment_id WHERE b.missed_at IS NOT NULL AND b.over "
+        return jdbc.query("SELECT a.id, a.shop_id, a.staff_id, a.booking_no, a.starts_at, a.created_at, b.moved, b.why, b.missed_at, "
+                        + "b.emailed_at, a.customer_id FROM booking_alerts b JOIN appointments a ON a.id = b.appointment_id WHERE b.missed_at IS NOT NULL AND b.over "
                         + "IS NULL AND a.status = 'CONFIRMED' AND a.starts_at > ? ORDER BY a.starts_at, a.id LIMIT ?",
-                (rs, i) -> new Missed(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class), rs.getObject("staff_id", UUID.class),
+                (rs, i) -> new Missed(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class), rs.getObject("staff_id", UUID.class), rs.getObject("customer_id", UUID.class),
                         rs.getString("booking_no"), SalonOwnCardStore.instant(rs, "starts_at"), SalonOwnCardStore.instant(rs, "created_at"),
                         rs.getBoolean("moved"), Why.valueOf(rs.getString("why")), SalonOwnCardStore.instant(rs, "missed_at"),
-                        rs.getBoolean("emailed")), AppointmentStore.at(startAfter), most);
+                        SalonOwnCardStore.instant(rs, "emailed_at")), AppointmentStore.at(startAfter), most);
+    }
+
+    /** One booking of that list. */
+    public Optional<Waiting> waiting(UUID bookingId, Instant startAfter) {
+        return jdbc.query("SELECT a.customer_id, a.starts_at FROM booking_alerts b JOIN appointments a ON a.id = b.appointment_id WHERE a.id = ? "
+                        + "AND b.missed_at IS NOT NULL AND b.over IS NULL AND a.status = 'CONFIRMED' AND a.starts_at > ?",
+                (rs, i) -> new Waiting(rs.getObject("customer_id", UUID.class), SalonOwnCardStore.instant(rs, "starts_at")), bookingId,
+                AppointmentStore.at(startAfter)).stream().findFirst();
+    }
+
+    /**
+     * Those of these bookings nobody of the salon knew of when they began: no phone got them, nobody there had them on a screen, and our
+     * team spoke to nobody, or only once it had begun. None is held against the customer. (One still on its way isn't among them yet.)
+     */
+    public Set<UUID> notKnown(Collection<UUID> bookingIds) {
+        return bookingIds.isEmpty() ? Set.of() : new HashSet<>(jdbc.query("SELECT b.appointment_id FROM booking_alerts b JOIN appointments a ON "
+                + "a.id = b.appointment_id WHERE b.appointment_id = ANY (?) AND b.missed_at IS NOT NULL AND (b.over "
+                + "IS NULL OR b.over_at >= a.starts_at)", ps -> ps.setArray(1,
+                ps.getConnection().createArrayOf("uuid", bookingIds.toArray())), (rs, i) -> rs.getObject(1, UUID.class)));
+    }
+
+    /** Online bookings made since then, whatever became of their messages. */
+    public int booked(Instant since) {
+        return jdbc.queryForObject("SELECT count(*) FROM appointments WHERE kind = 'BOOKING' AND created_at > ?", Integer.class,
+                AppointmentStore.at(since));
     }
 
     public Recent recent(Instant since) {
