@@ -105,6 +105,7 @@ class Walker:
         try: self.page.wait_for_load_state('networkidle', timeout=4000)
         except Exception: pass
         self.page.wait_for_timeout(ms)
+        if self.page.locator('[role=dialog]').count(): self.page.wait_for_timeout(650)   # a sheet takes no tap in its first half second, on purpose
     def tap(self, name, role='button', exact=False, scope=None, nth=0):
         loc = (scope or self.page).get_by_role(role, name=name, exact=exact).nth(nth); loc.scroll_into_view_if_needed(); loc.click(); self.settle(); return loc
     def fill(self, label, value, exact=False, scope=None): (scope or self.page).get_by_label(label, exact=exact).first.fill(value)
