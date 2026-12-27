@@ -99,8 +99,9 @@ public class SalonStopStore {
     }
 
     /**
-     * Which of these offers, come-back reminders and birthday wishes go to someone who stopped that salon's messages
-     * (for an offer: or only its offers). The salon is the offer's or the visit's; a wish is about the salon itself.
+     * Which of these offers, come-back reminders, birthday wishes and last days of a reward go to someone who stopped that salon's messages
+     * (for an offer: or only its offers). The salon is the offer's, the visit's or the reward's; a wish is about the salon
+     * itself.
      * One statement, each part by a primary key.
      */
     public Set<UUID> stoppedAmong(Collection<Waiting> messages) {
@@ -112,7 +113,8 @@ public class SalonStopStore {
                 JOIN salon_offer_mutes x ON x.user_id = t.user_id AND x.shop_id = CASE t.type
                     WHEN 'BOOKING_OFFER' THEN (SELECT o.shop_id FROM salon_offers o WHERE o.id = t.ref_id)
                     WHEN 'BOOKING_COME_BACK' THEN (SELECT a.shop_id FROM appointments a WHERE a.id = t.ref_id)
-                    WHEN 'BOOKING_BIRTHDAY' THEN t.ref_id END
+                    WHEN 'BOOKING_BIRTHDAY' THEN t.ref_id
+                    WHEN 'BOOKING_LOYALTY_ENDS' THEN (SELECT r.shop_id FROM loyalty_rewards r WHERE r.id = t.ref_id) END
                 WHERE x.stopped_at IS NOT NULL OR t.type = 'BOOKING_OFFER'""", ps -> {
                     ps.setArray(1, ps.getConnection().createArrayOf("uuid",
                             messages.stream().map(Waiting::id).toArray()));

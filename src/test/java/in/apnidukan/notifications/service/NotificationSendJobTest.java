@@ -58,6 +58,15 @@ class NotificationSendJobTest {
         NotificationJob salons = job("SALON_NEW_BOOKING");
         assertThat(NotificationSendJob.offersLast(List.of(offer, confirmed, second, salons)))
                 .containsExactly(confirmed, salons, offer, second);
+        NotificationJob ends = job("BOOKING_LOYALTY_ENDS");
+        assertThat(NotificationSendJob.offersLast(List.of(ends, confirmed))).containsExactly(confirmed, ends);
+    }
+
+    @Test
+    void aRewardsLastDayThatMissedItsHoursGoesAtTenInTheMorning() {
+        java.time.Instant ten = java.time.Instant.parse("2026-12-18T04:30:00Z");
+        assertThat(NotificationSendJob.morning(ten.minusSeconds(7 * 3600))).as("3 AM").isEqualTo(ten);
+        assertThat(NotificationSendJob.morning(ten.minusSeconds(12 * 3600))).as("10 PM").isEqualTo(ten);
     }
 
     private static NotificationJob job(String type) {

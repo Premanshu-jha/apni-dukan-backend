@@ -74,7 +74,7 @@ class MySalonsRulesTest {
         Waiting comeBack = waiting("BOOKING_COME_BACK", UUID.randomUUID());
         Waiting wish = waiting("BOOKING_BIRTHDAY", UUID.randomUUID());
         when(store.stoppedAmong(any())).thenReturn(Set.of(offer.id()));
-        assertThat(new SalonStopCheck(store).stopped(List.of(offer, waiting("BOOKING_CONFIRMED", UUID.randomUUID()),
+        assertThat(new SalonStopCheck(store, mock(in.apnidukan.salon.repo.LoyaltyStore.class), java.time.Clock.systemUTC()).stopped(List.of(offer, waiting("BOOKING_CONFIRMED", UUID.randomUUID()),
                 waiting("BOOKING_REMINDER", UUID.randomUUID()), waiting("BOOKING_RATE_VISIT", UUID.randomUUID()),
                 waiting("SALON_NEW_BOOKING", UUID.randomUUID()), comeBack, waiting("BOOKING_OFFER", null), wish)))
                 .containsExactly(offer.id());
