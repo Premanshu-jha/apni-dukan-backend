@@ -72,31 +72,47 @@ public class BookingAlertStore {
                 AppointmentStore.at(after == null ? Instant.EPOCH : after.queuedAt()), after == null ? new UUID(0, 0) : after.bookingId(), most);
     }
 
-    /** Only while each is still about the same messages: a move at this moment is watched anew. */
-    private static final String SAME = "FROM unnest(?::uuid[], ?::timestamptz[]) AS w(id, queued) WHERE b.appointment_id = w.id "
-            + "AND b.queued_at = w.queued AND b.over IS NULL ";
+    /**
+     * Only while each is still about the same messages: a move at this moment is watched anew. Locked in the order of their ids, as every
+     * statement here that writes several: the job, a screen and "Called" at once wait for each other and never deadlock. First parameters of
+     * a statement: {@link #arrays}.
+     */
+    private static final String THESE = "WITH these AS MATERIALIZED (SELECT x.appointment_id AS id FROM booking_alerts x JOIN unnest(?::uuid[], "
+            + "?::timestamptz[]) AS w(id, queued) ON x.appointment_id = w.id AND x.queued_at = w.queued WHERE x.over IS NULL "
+            + "ORDER BY x.appointment_id FOR UPDATE OF x) ";
+    private static final String SAME = " FROM these t WHERE b.appointment_id = t.id AND b.over IS NULL ";
+    /** As THESE, by their ids alone. */
+    private static final String BY_ID = "WITH these AS MATERIALIZED (SELECT x.appointment_id AS id FROM booking_alerts x WHERE x.appointment_id = ANY "
+            + "(?) ORDER BY x.appointment_id FOR UPDATE) ";
 
     /** A phone got them: forgotten, or off our team's list. */
     public void reached(List<Watched> these, Instant now) {
         if (!these.isEmpty()) {
-            jdbc.update("DELETE FROM booking_alerts b USING unnest(?::uuid[], ?::timestamptz[]) AS w(id, queued) WHERE b.appointment_id = w.id "
-                    + "AND b.queued_at = w.queued AND b.missed_at IS NULL", ps -> arrays(ps, 1, these));
-            jdbc.update("UPDATE booking_alerts b SET over = 'REACHED', over_at = ?, decided = true " + SAME, ps -> {
-                ps.setObject(1, AppointmentStore.at(now));
-                arrays(ps, 2, these);
-            });
+            over(these, "REACHED", ", decided = true", now);
         }
+    }
+
+    /** One our team wasn't told of is forgotten; the others leave its list. */
+    private void over(List<Watched> these, String how, String also, Instant now) {
+        jdbc.update(THESE + "DELETE FROM booking_alerts b USING these t WHERE b.appointment_id = t.id AND b.missed_at IS NULL",
+                ps -> arrays(ps, 1, these));
+        jdbc.update(THESE + "UPDATE booking_alerts b SET over = ?, over_at = ?" + also + SAME + "AND b.missed_at IS NOT NULL", ps -> {
+            arrays(ps, 1, these);
+            ps.setString(3, how);
+            ps.setObject(4, AppointmentStore.at(now));
+        });
     }
 
     /** @param decided no more tries follow */
     public void missed(List<Watched> these, Why why, boolean decided, Instant now) {
         if (!these.isEmpty()) {
-            jdbc.update("UPDATE booking_alerts b SET missed_at = COALESCE(b.missed_at, ?), why = COALESCE(b.why, ?), decided = ? " + SAME, ps -> {
-                ps.setObject(1, AppointmentStore.at(now));
-                ps.setString(2, why.name());
-                ps.setBoolean(3, decided);
-                arrays(ps, 4, these);
-            });
+            jdbc.update(THESE + "UPDATE booking_alerts b SET missed_at = COALESCE(b.missed_at, ?), why = COALESCE(b.why, ?), decided = ?" + SAME,
+                    ps -> {
+                        arrays(ps, 1, these);
+                        ps.setObject(3, AppointmentStore.at(now));
+                        ps.setString(4, why.name());
+                        ps.setBoolean(5, decided);
+                    });
         }
     }
 
@@ -106,28 +122,23 @@ public class BookingAlertStore {
     }
 
     /** The salon's bookings nobody there is known to have seen (few: ix_booking_alerts_shop). */
-    public List<UUID> unseen(UUID shopId) {
-        return jdbc.queryForList("SELECT appointment_id FROM booking_alerts WHERE shop_id = ? AND over IS NULL", UUID.class, shopId);
+    public List<Watched> unseen(UUID shopId) {
+        return jdbc.query("SELECT appointment_id, queued_at, missed_at IS NOT NULL AS missed FROM booking_alerts WHERE shop_id = ? AND over IS NULL",
+                (rs, i) -> new Watched(rs.getObject("appointment_id", UUID.class), List.of(), SalonOwnCardStore.instant(rs, "queued_at"),
+                        rs.getBoolean("missed")), shopId);
     }
 
-    /** Somebody of the salon had them on a screen. One our team wasn't told of is forgotten. */
-    public void seen(Collection<UUID> bookingIds, Instant now) {
-        jdbc.update("DELETE FROM booking_alerts WHERE appointment_id = ANY (?) AND missed_at IS NULL", ps -> ps.setArray(1,
-                ps.getConnection().createArrayOf("uuid", bookingIds.toArray())));
-        jdbc.update("UPDATE booking_alerts SET over = 'SEEN', over_at = ? WHERE appointment_id = ANY (?) AND over IS NULL AND missed_at IS NOT NULL",
-                ps -> {
-                    ps.setObject(1, AppointmentStore.at(now));
-                    ps.setArray(2, ps.getConnection().createArrayOf("uuid", bookingIds.toArray()));
-                });
+    /** Somebody of the salon had them on a screen, at the time they were watched for: one the customer moved meanwhile is watched on. */
+    public void seen(List<Watched> these, Instant now) {
+        over(these, "SEEN", "", now);
     }
 
     /** Our team called the salon. */
     public void called(Collection<UUID> bookingIds, UUID by, Instant now) {
-        jdbc.update("UPDATE booking_alerts SET over = 'CALLED', over_at = ?, called_by = ? WHERE appointment_id = ANY (?) AND over IS NULL "
-                + "AND missed_at IS NOT NULL", ps -> {
-            ps.setObject(1, AppointmentStore.at(now));
-            ps.setObject(2, by);
-            ps.setArray(3, ps.getConnection().createArrayOf("uuid", bookingIds.toArray()));
+        jdbc.update(BY_ID + "UPDATE booking_alerts b SET over = 'CALLED', over_at = ?, called_by = ?" + SAME + "AND b.missed_at IS NOT NULL", ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("uuid", bookingIds.toArray()));
+            ps.setObject(2, AppointmentStore.at(now));
+            ps.setObject(3, by);
         });
     }
 
@@ -180,14 +191,14 @@ public class BookingAlertStore {
     }
 
     public void emailed(Collection<UUID> bookingIds, Instant now) {
-        jdbc.update("UPDATE booking_alerts SET emailed_at = ? WHERE appointment_id = ANY (?)", ps -> {
-            ps.setObject(1, AppointmentStore.at(now));
-            ps.setArray(2, ps.getConnection().createArrayOf("uuid", bookingIds.toArray()));
+        jdbc.update(BY_ID + "UPDATE booking_alerts b SET emailed_at = ? FROM these t WHERE b.appointment_id = t.id", ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("uuid", bookingIds.toArray()));
+            ps.setObject(2, AppointmentStore.at(now));
         });
     }
 
     public int forget(Instant queuedBefore, int most) {
         return jdbc.update("DELETE FROM booking_alerts WHERE appointment_id IN (SELECT appointment_id FROM booking_alerts WHERE queued_at < ? "
-                + "LIMIT ?)", AppointmentStore.at(queuedBefore), most);
+                + "LIMIT ? FOR UPDATE SKIP LOCKED)", AppointmentStore.at(queuedBefore), most);
     }
 }

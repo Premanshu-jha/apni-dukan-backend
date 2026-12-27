@@ -10,6 +10,7 @@ import in.apnidukan.common.context.UserDirectory.Person;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Fate;
+import in.apnidukan.common.notify.SecurityAlerts;
 import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.salon.api.UnreachedBookingViews.CustomerNumber;
 import in.apnidukan.salon.api.UnreachedBookingViews.NotSending;
@@ -26,6 +27,7 @@ import in.apnidukan.salon.repo.BookingAlertStore.Why;
 import in.apnidukan.salon.repo.SalonStaffRepository;
 import in.apnidukan.salon.repo.SupportLog;
 import in.apnidukan.salon.repo.WorkPhotoStore;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
@@ -82,6 +84,9 @@ public class BookingAlerts {
     /** The customer's number is for a visit that is near: our team tells her not to set out. */
     static final Duration NUMBER_FROM = Duration.ofHours(3);
     static final int NUMBERS_PER_HOUR = 30;
+    /** The super admins are told when one person looks at more than so many within {@link #A_DAY} (a few are expected). */
+    static final int NUMBERS_ALERT_OVER = 10;
+    static final Duration A_DAY = Duration.ofDays(1);
     static final Duration TOGETHER = Duration.ofHours(1);
     private static final LocalTime NIGHT = LocalTime.of(22, 0);
     private static final LocalTime MORNING = LocalTime.of(8, 0);
@@ -99,11 +104,16 @@ public class BookingAlerts {
     private final SalonStaffRepository staff;
     private final RateLimiter limits;
     private final SupportLog log;
+    private final SecurityAlerts alerts;
+    private final int numbersPerDay;
     private final Clock clock;
 
     BookingAlerts(BookingAlertStore store, Notifications notifications, BackgroundTasks background, SalonPageDesk desk, ShopDirectory shops,
                   @Lazy ShopMemberships memberships, UserDirectory users, PublicNumberRule numbers, WorkPhotoStore codes,
-                  AppointmentStore appointments, SalonStaffRepository staff, RateLimiter limits, SupportLog log, Clock clock) {
+                  AppointmentStore appointments, SalonStaffRepository staff, RateLimiter limits, SupportLog log, SecurityAlerts alerts,
+                  @Value("${app.unreached.customer-numbers-per-day:60}") int numbersPerDay, Clock clock) {
+        this.alerts = alerts;
+        this.numbersPerDay = numbersPerDay;
         this.limits = limits;
         this.log = log;
         this.store = store;
@@ -163,8 +173,8 @@ public class BookingAlerts {
         if (bookingIds.isEmpty()) {
             return;
         }
-        List<UUID> unseen = new ArrayList<>(store.unseen(shopId));
-        unseen.retainAll(new HashSet<>(bookingIds));
+        Set<UUID> onScreen = new HashSet<>(bookingIds);
+        List<Watched> unseen = store.unseen(shopId).stream().filter(w -> onScreen.contains(w.bookingId())).toList();
         if (unseen.isEmpty()) {
             return;
         }
@@ -280,7 +290,9 @@ public class BookingAlerts {
 
     /**
      * "Nobody answers": the number of the customer of a booking on this list that is near, so our team can say that the salon doesn't know
-     * of it. Every look is in the team's change log and in the booking's own history.
+     * of it. Every look is in the team's change log and in the booking's own history; at most {@link #NUMBERS_PER_HOUR} an hour and
+     * app.unreached.customer-numbers-per-day in 24 hours for one person, and the super admins hear of one who looks at many (Nikhil's N1:
+     * on a day when no message arrives, every booking is on this list).
      */
     @Transactional
     public CustomerNumber customerNumber(UUID adminId, UUID bookingId) {
@@ -293,7 +305,7 @@ public class BookingAlerts {
             throw new ApiException(HttpStatus.CONFLICT, "TOO_EARLY", "The customer's number is shown from 3 hours before the visit. Try the salon "
                     + "again until then.", Map.of("from", from.toString()));
         }
-        requireLeft("unreached-number:" + adminId);
+        requireLeft(adminId);
         Person customer = users.find(Set.of(w.customerId())).get(w.customerId());
         if (customer == null || customer.phone() == null) {
             throw new ApiException(HttpStatus.CONFLICT, "NOT_WAITING", "This booking isn't on the list any more.");
@@ -303,10 +315,16 @@ public class BookingAlerts {
         return new CustomerNumber(firstName(customer), customer.phone());
     }
 
-    private void requireLeft(String key) {
+    private void requireLeft(UUID adminId) {
+        String key = "unreached-number:" + adminId;
+        String dayKey = "unreached-number-day:" + adminId;
         boolean allowed;
+        long today = 0;
         try {
             allowed = limits.tryHit(key, NUMBERS_PER_HOUR, Duration.ofHours(1));
+            if (allowed) {
+                today = limits.hit(dayKey, A_DAY);
+            }
         } catch (DataAccessException redisDown) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY", "We're having a short problem. Try again in a few seconds.")
                     .retryAfter(5);
@@ -314,6 +332,20 @@ public class BookingAlerts {
         if (!allowed) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "Too many numbers in the last hour. Please try again a "
                     + "little later.").retryAfter(limits.secondsLeft(key));
+        }
+        if (today > numbersPerDay) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "You have looked at as many customers' numbers as one person "
+                    + "may in a day. Ask somebody else on the team.").retryAfter(limits.secondsLeft(dayKey));
+        }
+        if (today == Math.min(NUMBERS_ALERT_OVER + 1, numbersPerDay)) {   // once in a day for one person; sent once this look is saved
+            Person who = users.find(Set.of(adminId)).get(adminId);
+            String name = who == null || who.name() == null || who.name().isBlank() ? "A support person" : who.name();
+            alerts.send(SecurityAlerts.Kind.CUSTOMER_NUMBERS, "many customers' numbers looked at by " + name, name + " has looked at " + today
+                    + " customers' numbers within 24 hours (by " + alerts.now() + ", India time; the limit is " + numbersPerDay + "). The button "
+                    + "\"Nobody answers\" shows the number of a customer whose salon knows nothing of the booking, and a few a day are normal. "
+                    + "More are to be expected only on a day when our messages don't arrive.\n\nAsk them which salons they called first. If it wasn't "
+                    + "them, or it isn't right, remove them from the team on the admin website's Team page. Each look is in the team's change log "
+                    + "(CUSTOMER_NUMBER_SHOWN) and in the booking's history, without the number.");
         }
     }
 

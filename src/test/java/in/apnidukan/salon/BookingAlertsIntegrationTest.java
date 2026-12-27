@@ -289,6 +289,54 @@ class BookingAlertsIntegrationTest extends SalonPageTestBase {
     }
 
     @Test
+    void whoLooksAtManyNumbersIsToldToTheSuperAdminsAndThereIsAnEndToItEachDay() {
+        CapturingSenders.ALERTS.clear();
+        jdbc.update("UPDATE users SET name = 'Kiran' WHERE id = ?", support);
+        String id = book(START, asha);
+        round();
+        String path = "/admin/unreached-bookings/" + id + "/customer-number";
+        for (int i = 0; i < 10; i++) {
+            ok(post(path, null, support));
+        }
+        assertThat(alerts(1, 300)).as("ten in a day may be").isEmpty();
+        ok(post(path, null, support));
+        ok(post(path, null, support));
+        assertThat(alerts(1, 5_000)).singleElement().satisfies(a -> {
+            assertThat(a.subject()).isEqualTo("Clozest security: many customers' numbers looked at by Kiran");
+            assertThat(a.body()).contains("11 customers' numbers").contains("the limit is 60").doesNotContain(phone(asha));
+        });
+        // 60 in 24 hours, whatever the hour allows; another one of the team still can
+        redis.opsForValue().set("rl:unreached-number-day:" + support, "60");
+        Reply enough = post(path, null, support);
+        assertThat(enough.status()).isEqualTo(429);
+        assertThat(enough.text()).contains("in a day");
+        ok(post(path, null, boss));
+        assertThat(count("admin_events WHERE event = 'CUSTOMER_NUMBER_SHOWN'")).as("each look, no refusal").isEqualTo(13);
+    }
+
+    private static List<CapturingSenders.Email> alerts(int wanted, long withinMs) {
+        long until = System.currentTimeMillis() + withinMs;
+        while (CapturingSenders.ALERTS.size() < wanted && System.currentTimeMillis() < until) {
+            Thread.onSpinWait();
+        }
+        return List.copyOf(CapturingSenders.ALERTS);
+    }
+
+    @Test
+    void aMoveWhileSomebodyLooksAtTheOldDayIsStillWatched() {
+        String id = book(START, asha);
+        List<in.apnidukan.salon.repo.BookingAlertStore.Watched> onScreen = store.unseen(salon);
+        assertThat(onScreen).hasSize(1);
+        CLOCK.set(NOW.plusSeconds(1));
+        ok(post("/bookings/" + id + "/reschedule", map("startAt", START.plus(Duration.ofHours(1)).toString()), asha));
+        store.seen(onScreen, CLOCK.instant());
+        round();
+        assertThat(bookings()).as("nobody there knows the new time").hasSize(1);
+        store.seen(store.unseen(salon), CLOCK.instant());
+        assertThat(bookings()).isEmpty();
+    }
+
+    @Test
     void aBookingNobodyThereKnewOfIsNeverHeldAgainstTheCustomer() {
         // Missed, marked by itself
         book(START, asha);

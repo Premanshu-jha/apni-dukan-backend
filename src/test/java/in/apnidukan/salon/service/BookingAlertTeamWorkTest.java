@@ -54,7 +54,7 @@ class BookingAlertTeamWorkTest {
     @Test
     void manySalonsAreOurSideOnlyWhenTheyAreMuchOfWhatIsBookedAndANearVisitAlwaysRings() {
         BookingAlertStore store = mock(BookingAlertStore.class);
-        BookingAlerts alerts = new BookingAlerts(store, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        BookingAlerts alerts = new BookingAlerts(store, null, null, null, null, null, null, null, null, null, null, null, null, null, 60, null);
         when(store.recent(any())).thenReturn(new BookingAlertStore.Recent(10, 0, 10));
         when(store.booked(any())).thenReturn(200);
         assertThat(alerts.trouble(NOON).any()).as("10 of 200: 10 salons without a phone").isFalse();
