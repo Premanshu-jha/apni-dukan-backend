@@ -15,10 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: main, mode: new, suite: 'walk27.py' }
-          - { name: quick, mode: new, suite: 'walk27.py', quick: '1' }
-          - { name: admin, mode: new, suite: 'admin3.py;tickets.py' }
-          - { name: night, mode: night, suite: 'walk27.py' }
+          - { name: main, mode: new, suite: 'walk27.py', pol: '2026-12-27', pub: '2026-12-27' }
+          - { name: night, mode: night, suite: 'walk27.py', pol: '2026-12-25' }
+          - { name: policyday, mode: new, suite: 'c8.py', pol: '2026-12-25' }
+          - { name: admin, mode: new, suite: 'admin3.py', pol: '2026-12-27', pub: '2026-12-27' }
+          - { name: crawl-owner, mode: new, suite: 'crawl.py owner', pol: '2026-12-27', pub: '2026-12-27' }
+          - { name: crawl-customer, mode: new, suite: 'crawl.py customer', pol: '2026-12-27', pub: '2026-12-27' }
     services:
       db:
         image: postgis/postgis:16-3.4
@@ -35,11 +37,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with: { path: tools-branch, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: backend, ref: 8e80c005853ea7ac4ea0c40656dd33816fd10993, persist-credentials: false, fetch-depth: 0 }
+        with: { path: backend, ref: 81df285557361b11e29c4383f06c8cc4ef586554, persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ matrix.mode != 'new' && 'cdaa0b10158a165add07ac44454844c32b9a4efb' || '8ac050073b783299facc0f7c09b57492fb8ce535' }}", persist-credentials: false }
+        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ matrix.mode != 'new' && 'cdaa0b10158a165add07ac44454844c32b9a4efb' || '228fc6f46367de4018c02bc36f0604293fc7b593' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && '191627f5bd1a1951ae55dbb1e7921a37bee05391' || 'ccdf05f53dbcc30385fe9fb940acdb1d8d7236c7' }}", persist-credentials: false }
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && '191627f5bd1a1951ae55dbb1e7921a37bee05391' || '56a9c7ab8a2327f742e3176b375b60c25e504c4c' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '83edfa481e9cc3428c5ffdbef55b7168c9f0b4ef' || '3bbc1506cf6fbc04d3d44b7c28b59eb4f09f90bc' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -69,10 +71,10 @@ jobs:
           sudo systemctl stop chrony chronyd systemd-timesyncd ntp 2>/dev/null || true; sudo timedatectl set-ntp false 2>/dev/null || true
           T=$(date -u -d '2026-12-28 05:00:00' +%s); echo "OFF=$((T - $(date +%s)))" >> $GITHUB_ENV; sudo date -u -s "@$T"
       - name: Walk
-        env: { SUITE: "${{ matrix.suite }}", CAMERA: "${{ github.workspace }}/camera.mjpeg", STILL: "${{ github.workspace }}/still.mjpeg", MODE: "${{ matrix.mode }}", QUICK: "${{ matrix.quick }}" }
+        env: { SUITE: "${{ matrix.suite }}", CAMERA: "${{ github.workspace }}/camera.mjpeg", STILL: "${{ github.workspace }}/still.mjpeg", MODE: "${{ matrix.mode }}", QUICK: "${{ matrix.quick }}", POLV: "${{ matrix.pol }}", POLICY: "${{ matrix.pol }}", PUBV: "${{ matrix.pub }}" }
         run: |
           cd tools-branch/tools/walk; echo "##SUITE $MODE $SUITE"; if [[ $SUITE == WORLD* ]]; then bash webworld.sh ${SUITE#WORLD }; exit 0; fi
-          [[ $SUITE == *wa.py* ]] && export WA=1; [[ $MODE == new ]] && export PUBV=2026-12-25; bash up.sh && python3 seed.py; IFS=';' read -ra ALL <<< "$SUITE"
+          [[ $SUITE == *wa.py* ]] && export WA=1; bash up.sh && python3 seed.py; IFS=';' read -ra ALL <<< "$SUITE"
           for f in "${ALL[@]}"; do timeout 2700 python3 $f || echo "##STOPPED $f"; done
       - name: The right time again
         if: always()
