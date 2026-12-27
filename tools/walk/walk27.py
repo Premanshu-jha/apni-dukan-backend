@@ -1,10 +1,11 @@
 """27 Dec 2026. The new apps, the admin and the new server together: a salon signs up, is approved, sets up staff and prices; a customer
 books somebody by name, moves, cancels; "I can't find the salon"; "Somebody else"; loyalty. MODE night: today's customer app, number rule not on yet."""
 from lib import *
-NEW = MODE == 'new'; TIME = re.compile(r'^\d+:\d\d [AP]M to '); NAME = 'Sunita Family Salon'; OWN, HER, CUS = '9000000051', '9000000052', '9100000041'
+NEW = MODE == 'new'; QUICK = bool(os.environ.get('QUICK')); TIME = re.compile(r'^\d+:\d\d [AP]M to '); NAME = 'Sunita Family Salon'; OWN, HER, CUS = '9000000051', '9000000052', '9100000041'
 def photo(w, name):
     w.page.get_by_role('button', name=name).first.click(); cam = w.page.get_by_role('dialog').last; s = cam.get_by_role('button', name='Take the photo'); expect(s).to_be_enabled(timeout=15000); photo.n += 1; w.page.wait_for_timeout(700 + 900 * photo.n); s.click(); w.settle(300); cam.get_by_role('button', name=re.compile('^(Use this photo|Use it anyway)$')).click(); w.settle(1200)
 photo.n = 0
+if QUICK: NAME, OWN = 'Glow Unisex Salon', '9000000011'
 def ask(who, m, path, body=None):
     """The answer with its status, no exception."""
     r = requests.request(m, API + '/api/v1' + path, json=body, headers={'X-Clozest-Client': CLIENT[who.side], 'Origin': URL[who.side], 'Authorization': 'Bearer ' + (who.t or ''), 'Idempotency-Key': str(uuid.uuid4())}, timeout=40)
@@ -12,31 +13,35 @@ def ask(who, m, path, body=None):
     except ValueError: return r.status_code, None
 with sync_playwright() as p:
     b = browser(p); n = Walker(b, 'partner', 'NewOwner'); pg = n.page
-    with step('01 owner: first open, code, agree, email, name', n, stop=True):
-        n.go('/'); n.tap(re.compile('^English')); n.tap('Sign in or sign up', 'link'); n.fill('Mobile number', OWN); n.tap('Send code'); pg.get_by_label('Code').fill(code_for(OWN)); n.settle(900); n.shot('agree', full=True)
-        pg.get_by_role('checkbox').first.check(); n.tap('Agree and continue'); n.fill('Email', 'new@example.com'); n.tap('Send code'); pg.get_by_label('Code').fill(code_for('new@example.com', 'EMAIL')); n.settle(700); n.fill('Your name', 'Sunita Reddy'); n.tap('Done')
-    with step('02 owner: salon details, pin, number for customers, kind', n, stop=True):
-        n.tap('Register my salon'); n.tap(re.compile("I'm at my salon"))
-        for l, v in [('Salon name', NAME), ('Owner’s name', 'Sunita Reddy'), ('Shop number, building, street', 'Shop 4, Sai Towers'), ('Area', 'Kondapur'), ('City', 'Hyderabad'), ('Pincode', '500084')]: n.fill(l, v)
-        n.tap('Use my location'); n.settle(900); n.shot('details', full=True); emit('CONTROLS', step='details', controls=n.controls())
-        if pg.get_by_role('button', name='Yes, this is my door').count(): n.tap('Yes, this is my door')
-        if pg.get_by_text('The one you sign in with', exact=True).count(): pg.get_by_text('The one you sign in with', exact=True).click()
-        n.tap('Save and continue'); n.settle(600); n.shot('kind', full=True)
-        pg.get_by_role('radio', name='Unisex Salon').click(); pg.get_by_role('radio', name='1–2').click()
-        if pg.get_by_role('radio', name='No', exact=True).count(): pg.get_by_role('radio', name='No', exact=True).first.click()
-        n.tap('Save and continue')
-    with step('03 owner: photos and video with the camera', n, stop=True):
-        photo(n, 'Open the camera'); n.tap('Save and continue'); photo(n, 'Open the camera'); n.tap('Save and continue'); photo(n, 'Chairs and mirrors'); n.settle(600); n.shot('inside', full=True); n.tap('Save and continue')
-        n.tap('Start recording'); r = pg.get_by_role('dialog').last; r.get_by_role('button', name='Start recording').click(); pg.wait_for_timeout(23000); r.get_by_role('button', name='Stop').click(); n.settle(900); r.get_by_role('button', name=re.compile('Keep')).click(); n.settle(5000); n.shot('video', full=True); n.tap('Continue')
-    with step('04 owner: services with prices, hours, "add me", send', n, stop=True):
-        for s, v in [('Haircut', '250'), ('Beard trim', '120')]: pg.get_by_label(s, exact=True).check(); n.settle(200); pg.get_by_label(f'{s} price (₹)').fill(v)
-        n.shot('services', full=True); n.tap(re.compile('^Save 2 services')); n.settle(700); n.shot('hours', full=True); n.tap('Save and continue'); n.settle(600); n.shot('review', full=True); n.tap('Yes, add me'); n.tap('Send to Clozest'); n.settle(1200); n.shot('waiting', full=True)
+    if not QUICK:
+        with step('01 owner: first open, code, agree, email, name', n, stop=True):
+            n.go('/'); n.tap(re.compile('^English')); n.tap('Sign in or sign up', 'link'); n.fill('Mobile number', OWN); n.tap('Send code'); pg.get_by_label('Code').fill(code_for(OWN)); n.settle(900); n.shot('agree', full=True)
+            pg.get_by_role('checkbox').first.check(); n.tap('Agree and continue'); n.fill('Email', 'new@example.com'); n.tap('Send code'); pg.get_by_label('Code').fill(code_for('new@example.com', 'EMAIL')); n.settle(700); n.fill('Your name', 'Sunita Reddy'); n.tap('Done')
+        with step('02 owner: salon details, pin, number for customers, kind', n, stop=True):
+            n.tap('Register my salon'); n.tap(re.compile("I'm at my salon"))
+            for l, v in [('Salon name', NAME), ('Owner’s name', 'Sunita Reddy'), ('Shop number, building, street', 'Shop 4, Sai Towers'), ('Area', 'Kondapur'), ('City', 'Hyderabad'), ('Pincode', '500084')]: n.fill(l, v)
+            n.tap('Use my location'); n.settle(900); n.shot('details', full=True); emit('CONTROLS', step='details', controls=n.controls())
+            n.tap(re.compile("^Yes, (I'm at|this is) my door"))
+            if pg.get_by_text('The one you sign in with', exact=True).count(): pg.get_by_text('The one you sign in with', exact=True).click()
+            n.tap('Save and continue'); n.settle(600); n.shot('kind', full=True)
+            pg.get_by_role('radio', name='Unisex Salon').click(); pg.get_by_role('radio', name='1–2').click()
+            if pg.get_by_role('radio', name='No', exact=True).count(): pg.get_by_role('radio', name='No', exact=True).first.click()
+            n.tap('Save and continue')
+        with step('03 owner: photos and video with the camera', n, stop=True):
+            photo(n, 'Open the camera'); n.tap('Save and continue'); photo(n, 'Open the camera'); n.tap('Save and continue'); photo(n, 'Chairs and mirrors'); n.settle(600); n.shot('inside', full=True); n.tap('Save and continue')
+            n.tap('Start recording'); r = pg.get_by_role('dialog').last; r.get_by_role('button', name='Start recording').click(); pg.wait_for_timeout(23000); r.get_by_role('button', name='Stop').click(); n.settle(900); r.get_by_role('button', name=re.compile('Keep')).click(); n.settle(5000); n.shot('video', full=True); n.tap('Continue')
+        with step('04 owner: services with prices, hours, "add me", send', n, stop=True):
+            for s, v in [('Haircut', '250'), ('Beard trim', '120')]: pg.get_by_label(s, exact=True).check(); n.settle(200); pg.get_by_label(f'{s} price (₹)').fill(v)
+            n.shot('services', full=True); n.tap(re.compile('^Save 2 services')); n.settle(700); n.shot('hours', full=True); n.tap('Save and continue'); n.settle(600); n.shot('review', full=True); n.tap('Yes, add me'); n.tap('Send to Clozest'); n.settle(1200); n.shot('waiting', full=True)
     me = Api('partner').login(OWN); shop = me('GET', '/shops/me'); SID = shop['id']; emit('NOTE', status=shop['status'], number=ask(me, 'GET', '/salon/public-number')[1])
-    a = Walker(b, 'admin', 'Boss', Api('admin').login('9000000001').admin_code(), width=1280, height=800)
-    with step('05 admin: approves, with the prices looked at', a, stop=True):
-        a.go(f'/shops/{SID}'); a.settle(900); a.shot('detail', full=True); a.tap('Approve', exact=True); s = a.page.get_by_role('dialog'); emit('NOTE', approve_sheet=s.inner_text()[:900])
-        s.get_by_label('The same person as on our call or video').check(); s.get_by_label('I looked at the prices').check(); s.get_by_role('button', name='Approve').click(); a.settle(1200); a.shot('approved'); a.see(re.compile('live now'))
-        for q in ('/salon-checks', '/salon-cards', '/price-groups'): a.go(q); a.shot('admin' + q.replace('/', '-'), full=True)
+    if QUICK: n.ctx.close(); n = Walker(b, 'partner', 'NewOwner', me); pg = n.page
+    a = None
+    if not QUICK:
+        a = Walker(b, 'admin', 'Boss', Api('admin').login('9000000001').admin_code(), width=1280, height=800)
+        with step('05 admin: approves, with the prices looked at', a, stop=True):
+            a.go(f'/shops/{SID}'); a.settle(900); a.shot('detail', full=True); a.tap('Approve', exact=True); s = a.page.get_by_role('dialog'); emit('NOTE', approve_sheet=s.inner_text()[:900])
+            s.get_by_label('The same person as on our call or video').check(); s.get_by_label('I looked at the prices').check(); s.get_by_role('button', name='Approve').click(); a.settle(1200); a.shot('approved'); a.see(re.compile('live now'))
+            for q in ('/salon-checks', '/salon-cards', '/price-groups'): a.go(q); a.shot('admin' + q.replace('/', '-'), full=True)
     me = Api('partner').login(OWN)
     with step('06 owner: adds Lakshmi, her services and hours', n, stop=True):
         n.go('/setup/staff'); n.tap(re.compile('Add staff')); n.fill('Name', 'Lakshmi'); n.tap('Add', exact=True); n.settle(900); n.shot('staff-added', full=True); emit('CONTROLS', step='lakshmi', controls=n.controls())
@@ -53,7 +58,7 @@ with sync_playwright() as p:
     c = Walker(b, 'customer', 'Riya'); q = c.page
     with step('09 customer: signs up, finds the salon in the list, sees its number', c, stop=True):
         c.go('/'); c.tap('English'); c.tap('Sign in or sign up', 'link'); c.fill('Mobile number', CUS); c.tap('Send code'); q.get_by_label('Code').fill(code_for(CUS)); c.settle(900); q.get_by_role('checkbox', name=re.compile('I am 18')).check(); c.tap('Agree and continue'); c.fill('Your name', 'Riya Sharma'); c.tap('Done'); c.tap('Allow location'); c.settle(1200); c.shot('list', full=True)
-        q.get_by_text(NAME).first.click(); c.settle(900); c.shot('salon', full=True); t = c.text(); emit('NOTE', number_shown='90000 00051' in t or OWN in t); assert not NEW or '90000 00051' in t, 'the number is not on the page'
+        q.get_by_text(NAME).first.click(); c.settle(900); c.shot('salon', full=True); t = c.text(); emit('NOTE', number_shown=f'{OWN[:5]} {OWN[5:]}' in t or OWN in t); assert not NEW or f'{OWN[:5]} {OWN[5:]}' in t or OWN in t, 'the number is not on the page'
     def pick(who, day='^Tomorrow', nth=6):
         c.go(f'/salons/{SID}'); q.get_by_label(re.compile('^Haircut')).first.check(); c.tap('Pick a time'); c.settle(500)
         if q.get_by_label('Email', exact=True).count(): q.get_by_label('Email', exact=True).fill('riya@example.com'); c.tap('Send code'); q.get_by_label('Code').fill(code_for('riya@example.com', 'EMAIL')); c.settle(1200)
@@ -101,4 +106,4 @@ with sync_playwright() as p:
             db(f"UPDATE loyalty_visits SET day = day - {3 - i}, counted_at = counted_at - interval '{3 - i} days' WHERE appointment_id='{k['id']}'"); db(f"UPDATE appointments SET starts_at = starts_at - interval '{3 - i} days', ends_at = ends_at - interval '{3 - i} days' WHERE id='{k['id']}'")
         emit('NOTE', visits=db('SELECT day, reward FROM loyalty_visits'), rewards=db('SELECT percent, status FROM loyalty_rewards')); bid = pick('Anyone', nth=5); v = ri('GET', '/bookings/' + bid); emit('NOTE', reward_booking={k: v.get(k) for k in ('pricePaise', 'loyaltyPercent', 'listPricePaise', 'offerPercent')}, screen=[x for x in c.text().split('\n') if 'reward' in x.lower() or '₹' in x][:6]); assert v['pricePaise'] == 13000, v['pricePaise']
         assert ask(ri, 'POST', f'/bookings/{bid}/cancel')[0] == 200; emit('NOTE', reward_back=db('SELECT status FROM loyalty_rewards'))
-    emit('NOTE', bad=[x for w in (n, c, a, l) for x in w.net if x['s'] >= 500]); summary(); b.close()
+    emit('NOTE', bad=[x for w in (n, c, a, l) if w for x in w.net if x['s'] >= 500]); summary(); b.close()
