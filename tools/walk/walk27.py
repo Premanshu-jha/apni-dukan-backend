@@ -82,6 +82,8 @@ with sync_playwright() as p:
         with step("14 can't find: nobody answers for 3 minutes, a cancel doesn't count", c):
             db("DELETE FROM customer_strikes"); g = soon(12, 14); n.go('/more'); l.go('/more'); c.go('/bookings/' + g); c.tap("I can't find the salon"); q.wait_for_timeout(190000); expect(q.get_by_text(re.compile("hasn't answered yet"))).to_be_visible(timeout=30000); c.shot('lost-silent', full=True); x = ri('GET', '/bookings/' + g); emit('NOTE', cant_find=x['cantFind'], lateCancelFrom=x.get('lateCancelFrom')); assert x['cantFind']['state'] == 'NO_ANSWER' and x['cantFind']['wontCount']
             c.tap('Cancel booking'); q.wait_for_timeout(700); c.shot('lost-cancel-ask'); c.tap('Yes, cancel it'); c.settle(900); c.shot('lost-cancelled', full=True); r = ri('GET', '/bookings/' + g); emit('NOTE', status=r['status'], late=r.get('countedAsLate'), strikes=db('SELECT count(*) FROM customer_strikes')); assert db('SELECT count(*) FROM customer_strikes')[0][0] == '0'
+    if NEW:
+        with step("14b both answers to \"I can't find\" are in her Messages, with notifications off", c): c.go('/notifications'); c.settle(900); c.shot('messages-cant-find', full=True); c.see('The salon is coming out'); c.see("The salon hasn't answered yet"); emit('NOTE', types=db("SELECT type, status FROM notification_jobs WHERE type LIKE 'CANT%'"))
     # ---------- Somebody else
     with step('15 the customer books Lakshmi again', c, stop=True): bid = pick('Lakshmi', nth=8)
     her = Api('partner').login(HER)

@@ -38,20 +38,20 @@ jobs:
         with: { path: tools-branch, persist-credentials: false }
       # The heads of the round (NEW_*) and what is live (LIVE_*): change them here only
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: backend, ref: "${{ (matrix.mode == 'swap') && '96271b0b4d236896c9520d52604fdb7b3595ec1e' || '749d40c6abb325650dfc173e363104a257d50a24' }}", persist-credentials: false, fetch-depth: 0 }
+        with: { path: backend, ref: "${{ (matrix.mode == 'swap') && '96271b0b4d236896c9520d52604fdb7b3595ec1e' || 'e703b39595becf5f559b5da486dd9a94a1f8a2ae' }}", persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.mode == 'swap'
-        with: { path: backend2, ref: 749d40c6abb325650dfc173e363104a257d50a24, persist-credentials: false, fetch-depth: 0 }
+        with: { path: backend2, ref: e703b39595becf5f559b5da486dd9a94a1f8a2ae, persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && 'b69adcd339af46f7d6846d064401b7a234598aca' || '22cf3695f4e1c02d5f61d7f61291def26373bb6d' }}", persist-credentials: false }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: matrix.mode == 'swap'
-        with: { path: customer2, repository: Premanshu-jha/apni-dukan-customer, ref: 22cf3695f4e1c02d5f61d7f61291def26373bb6d, persist-credentials: false }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && '1da0d97f077ee8f66e0def7c46e724c72f34a469' || 'c9b7b3817db4d5ef04aa0c351522fc0cb4573319' }}", persist-credentials: false }
+        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && 'b69adcd339af46f7d6846d064401b7a234598aca' || '8c08c8be514cf571d8b34108274bf12520e56ccf' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.mode == 'swap'
-        with: { path: partner2, repository: Premanshu-jha/apni-dukan-partner, ref: c9b7b3817db4d5ef04aa0c351522fc0cb4573319, persist-credentials: false }
+        with: { path: customer2, repository: Premanshu-jha/apni-dukan-customer, ref: 8c08c8be514cf571d8b34108274bf12520e56ccf, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && '1da0d97f077ee8f66e0def7c46e724c72f34a469' || 'f822fa40666b553e93181b29f1477e01034cb993' }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.mode == 'swap'
+        with: { path: partner2, repository: Premanshu-jha/apni-dukan-partner, ref: f822fa40666b553e93181b29f1477e01034cb993, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && '504cc984715c7a7578019a5001c2cf1a48503e04' || '58555289f92b387453b6ab23d8e018545d5a7a12' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
