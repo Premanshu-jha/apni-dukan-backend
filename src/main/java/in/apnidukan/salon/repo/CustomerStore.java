@@ -512,6 +512,16 @@ public class CustomerStore {
                         """, rs -> rs.next() ? rs.getString(1) : null, shopId, phone);
     }
 
+    /** The numbers typed for these walk-ins; those without one are left out. */
+    public Map<UUID, String> walkInNumbers(java.util.Collection<UUID> appointmentIds) {
+        Map<UUID, String> out = new java.util.HashMap<>();
+        main.query("SELECT appointment_id, phone FROM walk_in_contacts WHERE appointment_id = ANY (?)", ps -> ps.setArray(1,
+                ps.getConnection().createArrayOf("uuid", appointmentIds.toArray())), rs -> {
+            out.put(rs.getObject("appointment_id", UUID.class), rs.getString("phone"));
+        });
+        return out;
+    }
+
     /** The number and WhatsApp yes kept with this walk-in, if any (a retried request is compared with them). */
     public Optional<Contact> walkInContact(UUID appointmentId) {
         return main.query("SELECT phone, whatsapp_ok FROM walk_in_contacts WHERE appointment_id = ?",
@@ -578,23 +588,29 @@ public class CustomerStore {
      * undone, which closes it as cancelled) once their day is over (they started before {@code dayStart}), added since
      * {@code since}: a walk-in is for today, so only the last {@link
      * in.apnidukan.salon.service.WalkInContactPurgeJob#LOOK_BACK} are looked at; a row older than that whose walk-in
-     * was closed even later is left (scenario 18.34). A walk-in still in the chair past midnight is never touched (it
+     * was closed even later is left (scenario 18.34). One booked by phone may have been written down a month before, so those are looked
+     * for by their day (ix_appointments_by_phone). A walk-in still in the chair past midnight is never touched (it
      * will be COMPLETED). Up to {@code limit} at a time; returns how many went; an older yes never comes back
      * (DELETE_KEEPING_NOS_HEAD). The ids are collected first and deleted by the primary key (= ANY (ARRAY(...))), so a
      * generic plan uses the key too; each recent row's walk-in is looked up by its key (a scalar subquery the planner
      * can't turn into a scan of appointments): 25 to 55 ms a slice, whatever the size of appointments.
      */
     public int purgeUnfinished(Instant dayStart, Instant since, int limit) {
-        Integer n = main.queryForObject(PURGE, Integer.class, at(since), at(dayStart), limit);
+        Integer n = main.queryForObject(PURGE, Integer.class, at(since), at(dayStart), at(since), at(dayStart), at(since), limit);
         return n == null ? 0 : n;
     }
 
     private static final String PURGE = DELETE_KEEPING_NOS_HEAD + """
-            SELECT w.appointment_id FROM walk_in_contacts w
-            WHERE w.created_at >= ?
-              AND (SELECT a.status IN ('NO_SHOW', 'CANCELLED_BY_SALON', 'CANCELLED_BY_CUSTOMER') AND a.starts_at < ?
-                   FROM appointments a WHERE a.id = w.appointment_id)
-            LIMIT ?""" + DELETE_KEEPING_NOS_TAIL;
+            SELECT x.appointment_id FROM (
+                SELECT w.appointment_id FROM walk_in_contacts w
+                WHERE w.created_at >= ?
+                  AND (SELECT a.status IN ('NO_SHOW', 'CANCELLED_BY_SALON', 'CANCELLED_BY_CUSTOMER') AND a.starts_at < ?
+                       FROM appointments a WHERE a.id = w.appointment_id)
+                UNION ALL
+                SELECT w.appointment_id FROM appointments a JOIN walk_in_contacts w ON w.appointment_id = a.id
+                WHERE a.by_phone AND a.starts_at >= ? AND a.starts_at < ? AND w.created_at < ?
+                  AND a.status IN ('NO_SHOW', 'CANCELLED_BY_SALON', 'CANCELLED_BY_CUSTOMER')
+            ) x LIMIT ?""" + DELETE_KEEPING_NOS_TAIL;
 
     /**
      * M5: every walk-in row of a number at a salon whose latest walk-in there is older than {@code before} (12 months
@@ -603,6 +619,8 @@ public class CustomerStore {
      * grouping the whole table (Siddharth's D2), and only from rows added since {@code from} (Siddharth's F1: the
      * job's mark less its overlap, so its last round each hour reads a few days of rows, not every old row a regular has;
      * a number whose latest row is older than {@code from} went in an earlier round). Returns how many rows went.
+     * A booking by phone that isn't a visit (yet) keeps only itself: it may be written down a month before its day, and the older visits'
+     * rows would have left the job's window by the time nobody came.
      * In the same statement: the walk-in's name on those visits (P1), and the number's first-notice record where no
      * other salon holds the number any more (Nikhil's N4; the 90-day-old messages can't be asked which numbers had
      * one).
@@ -613,18 +631,21 @@ public class CustomerStore {
                     SELECT DISTINCT x.shop_id, x.phone FROM walk_in_contacts x
                     WHERE x.created_at >= ? AND x.created_at < ?
                       AND NOT EXISTS (SELECT 1 FROM walk_in_contacts n WHERE n.shop_id = x.shop_id
-                                      AND n.phone = x.phone AND n.created_at >= ?)
+                                      AND n.phone = x.phone AND n.created_at >= ?
+                                      AND NOT EXISTS (SELECT 1 FROM appointments p WHERE p.id = n.appointment_id AND p.by_phone
+                                                      AND p.status NOT IN ('IN_SERVICE', 'COMPLETED')))
                     LIMIT ?),
                 gone AS (DELETE FROM walk_in_contacts w USING doomed d
-                         WHERE w.shop_id = d.shop_id AND w.phone = d.phone RETURNING w.appointment_id),
+                         WHERE w.shop_id = d.shop_id AND w.phone = d.phone AND w.created_at < ? RETURNING w.appointment_id),
                 cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
                             AND guest_name IS NOT NULL RETURNING id),
                 noticed AS (DELETE FROM whatsapp_noticed t WHERE t.phone IN (SELECT phone FROM doomed)
                             AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = t.phone
-                                            AND NOT EXISTS (SELECT 1 FROM doomed d WHERE d.shop_id = w.shop_id
-                                                            AND d.phone = w.phone))
+                                            AND (w.created_at >= ? OR NOT EXISTS (SELECT 1 FROM doomed d
+                                                 WHERE d.shop_id = w.shop_id AND d.phone = w.phone)))
                             RETURNING 1)
-                SELECT count(*) FROM gone""", Integer.class, at(from), at(before), at(before), limit);
+                SELECT count(*) FROM gone""", Integer.class, at(from), at(before), at(before), limit, at(before),
+                at(before));
         return n == null ? 0 : n;
     }
 

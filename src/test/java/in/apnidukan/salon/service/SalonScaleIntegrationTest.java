@@ -366,6 +366,14 @@ class SalonScaleIntegrationTest {
     void aTokenWithoutTheShopStillGetsEtagConfigsFingerprintAnd304() {
         id(book(customer, at("12:00")));
         String bare = bareToken(owner);
+        // The first look notes in the background that the salon saw the booking (BookingAlerts); the answer holds the database's
+        // transaction number, so that one write is waited for
+        call(HttpMethod.GET, "/salon/day", null, bare, null);
+        long until = System.currentTimeMillis() + 5_000;
+        while (Integer.valueOf(1).equals(jdbc.queryForObject("SELECT count(*) FROM booking_alerts", Integer.class))
+                && System.currentTimeMillis() < until) {
+            Thread.onSpinWait();
+        }
         Reply first = call(HttpMethod.GET, "/salon/day", null, bare, null);
         assertThat(first.etag()).startsWith("\"0");   // ShallowEtagHeaderFilter's
         assertThat(getWithTag("/salon/day", bare, first.etag()).status()).isEqualTo(304);

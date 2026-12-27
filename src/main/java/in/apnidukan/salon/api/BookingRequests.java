@@ -117,6 +117,8 @@ public final class BookingRequests {
      * @param lateBookingId optional: her missed online booking here, when she came late and is added from it. In the same
      *                step it stops counting as missed (as "Undo no-show"), for good. One that can't be (undone or linked
      *                already, more than 24 hours old, not a missed booking of this salon): the walk-in is added all the same
+     * @param byPhone optional: true writes it down for somebody who phoned, at startAt on any day customers can book online
+     *                (then startAt and name are needed, whatsappOk true is refused: nobody saw the tick)
      */
     public record WalkIn(@NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                          @NotNull UUID staffId,
@@ -128,11 +130,12 @@ public final class BookingRequests {
                          @Size(max = 20) String waWords,
                          Integer birthdayMonth,
                          Integer birthdayDay,
-                         UUID lateBookingId) {
+                         UUID lateBookingId,
+                         Boolean byPhone) {
 
         /** A walk-in starting now, as before (tests and older callers). */
         public WalkIn(List<UUID> serviceIds, UUID staffId, String name, Long expectedPricePaise) {
-            this(serviceIds, staffId, name, expectedPricePaise, null, null, null, null, null, null, null);
+            this(serviceIds, staffId, name, expectedPricePaise, null, null, null, null, null, null, null, null);
         }
     }
 

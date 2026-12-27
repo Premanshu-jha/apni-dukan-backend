@@ -3376,6 +3376,30 @@ A customer books, comes, and nobody there knew: she never comes back. So our tea
 **Under load.** One small insert with a booking; the job reads 500 at a time through a partial index and the messages by their key. A day's whole
 answer costs one more small read. Rows go after 45 days. **Rollback:** nothing to do; an older server doesn't write the table.
 
+### Booked by phone (V328 to V330; deploy the backend first; old apps keep working)
+
+People phone, now that every salon shows a number. The salon writes the time down (`POST /salon/walk-ins` with `byPhone: true`), and it is gone online.
+
+- **It is a walk-in kept for a later day** (`kind` `WALK_IN`, `appointments.by_phone`): the same Start without a code, missed by itself after 10 minutes, give to
+  somebody else, money, Dashboard, loyalty with a number, Customers. Only new: any day customers can book online (their notice isn't asked of the salon), a name
+  is needed, quarter hours, and `customerPhone` for the owner and helpers while it is ahead.
+- **Never over anything.** As an online booking: the person's row is locked, their hours are checked against the setup of that moment, and the
+  database's no-overlap rule has the last word, so of two at the same moment one is refused (409 `BARBER_BUSY`). It never moves anybody.
+- **Taken off in one tap** (`/cancel`): the time is free at once; no message, no strike, and the name and number go with it.
+- **No message to the caller.** After the visit only what a walk-in with that number gets today: one WhatsApp thank-you if they said yes to it at that salon
+  before, and the question for stars in the app if the number has an account. The barber isn't told either: it stands on his day.
+- **Privacy: as a walk-in's.** The number goes 12 months after the last visit there; when nobody came, the night after that day, though it may have been written down a
+  month before (`WalkInContactPurgeJob` finds these by their day). A call that isn't a visit doesn't make the older visits' number stay longer.
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/walk-ins/times?services=&date=` | new: each person's free quarter hours, and the last day there is | partner app: day, then time and person |
+| `POST /salon/walk-ins` | also `byPhone`; then `startAt` and `name` are needed; 400 `OUTSIDE_WINDOW` | partner app |
+| `GET`, `POST /salon/walk-ins/prices` | `at` may be on another day | the price for that time |
+| every appointment of the salon | also `byPhone`; `customerPhone` also for these | "Booked by phone"; the number to call |
+
+**Rollback:** an older server reads them as walk-ins kept for later: started, cancelled and missed as before.
+
 ### Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration, no app change)
 
 Before this, nothing would have told us about a break-in: every log line was plain text tagged `info`, and a copied

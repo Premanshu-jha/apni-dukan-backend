@@ -16,6 +16,7 @@ import in.apnidukan.salon.api.BookingResponses.ClosureView;
 import in.apnidukan.salon.api.BookingResponses.DayView;
 import in.apnidukan.salon.api.BookingResponses.MemberView;
 import in.apnidukan.salon.api.BookingResponses.PauseView;
+import in.apnidukan.salon.api.BookingResponses.PhoneTimes;
 import in.apnidukan.salon.api.BookingResponses.WalkInOption;
 import in.apnidukan.salon.api.BookingResponses.WalkInPrice;
 import in.apnidukan.salon.api.CantFindViews.AnswerCantFind;
@@ -168,10 +169,19 @@ public class SalonDayController {
     }
 
     /**
+     * For "Booked by phone": each person's free quarter hours on that day (null: today) for these services. 400 VALIDATION_FAILED (date)
+     * for a day customers can't book online.
+     */
+    @GetMapping("/walk-ins/times")
+    public PhoneTimes phoneTimes(@RequestParam List<UUID> services, @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate date) {
+        return day.phoneTimes(me(), services, date);
+    }
+
+    /**
      * What each active service costs for a walk-in starting now: [{serviceId, pricePaise, priceIsFrom, listPricePaise,
      * offerUntil}], with the salon's offer where one applies now (listPricePaise its own price then, else null).
      */
-    /** The prices now, or ?at= a walk-in kept for later today (an offer may start or end in between). */
+    /** The prices now, or ?at= a later time, on any day customers can book online (an offer may start or end in between). */
     @GetMapping("/walk-ins/prices")
     public List<WalkInPrice> walkInPrices(@RequestParam(required = false) Instant at) {
         return day.walkInPrices(me(), at);

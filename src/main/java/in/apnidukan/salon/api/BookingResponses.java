@@ -624,7 +624,7 @@ public final class BookingResponses {
     /**
      * An appointment on the salon's screens. Never carries the customer's start code.
      * @param customerName the customer's name (or "Customer" if they haven't set one); bookings only
-     * @param customerPhone the customer's phone, to call someone running late; bookings only, only for the owner and
+     * @param customerPhone the customer's phone, to call someone running late; bookings, and a number given on the phone; only for the owner and
      *                      helpers (null for barbers), and only while the booking is ahead or in progress (null once
      *                      it is completed, cancelled or missed)
      * @param notStarted   true if it is CONFIRMED and its start has passed: the screen shows "not started" so staff
@@ -642,6 +642,7 @@ public final class BookingResponses {
      *                     for anything else
      * @param lateBookingId a walk-in added from a missed booking (WalkIn.lateBookingId) that no longer counts as missed: that
      *                     booking; null for anything else
+     * @param byPhone      a walk-in written down for somebody who phoned
      * @param choseWoman   the customer chose somebody told to them as a woman: to give it to anybody who isn't, they are asked first
      */
     public record AppointmentView(UUID id, AppointmentKind kind, BlockType blockType, UUID staffId,
@@ -651,7 +652,7 @@ public final class BookingResponses {
                                   String cancelReason, UUID closureId, boolean notStarted, Instant noShowFrom,
                                   boolean addedByMe, Instant whatsAppReminderAt, boolean loyaltyKept,
                                   UUID requestedStaffId, String requestedStaffName,
-                                  CancelReasonCode cancelReasonCode, UUID lateBookingId, boolean choseWoman) {
+                                  CancelReasonCode cancelReasonCode, UUID lateBookingId, boolean choseWoman, boolean byPhone) {
 
         /** The answer of the walk-in just added: the reward's percent on its lines, and whether it was kept. */
         public AppointmentView withLoyalty(Integer percent, boolean kept) {
@@ -659,7 +660,7 @@ public final class BookingResponses {
                     startedWithCode, ServiceLine.withLoyalty(services, percent), bookingNo, customerName,
                     customerPhone, guestName, cancelReason, closureId, notStarted, noShowFrom, addedByMe,
                     whatsAppReminderAt, kept, requestedStaffId, requestedStaffName, cancelReasonCode, lateBookingId,
-                    choseWoman);
+                    choseWoman, byPhone);
         }
 
         /** With the name of the barber the customer asked for. */
@@ -667,7 +668,7 @@ public final class BookingResponses {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
                     closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
-                    name, cancelReasonCode, lateBookingId, choseWoman);
+                    name, cancelReasonCode, lateBookingId, choseWoman, byPhone);
         }
 
         /** With the reason's code. */
@@ -675,7 +676,7 @@ public final class BookingResponses {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
                     closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
-                    requestedStaffName, code, lateBookingId, choseWoman);
+                    requestedStaffName, code, lateBookingId, choseWoman, byPhone);
         }
 
         public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
@@ -692,7 +693,8 @@ public final class BookingResponses {
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
                     viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false,
-                    a.askedName() == null ? a.requestedStaffId() : null, null, null, a.lateBookingId(), a.womanChosen());
+                    a.askedName() == null ? a.requestedStaffId() : null, null, null, a.lateBookingId(), a.womanChosen(),
+                    a.byPhone());
         }
     }
 
@@ -750,6 +752,20 @@ public final class BookingResponses {
     }
 
     public record HoursBlock(String start, String end) {
+    }
+
+    /** The free times of one day for a booking by phone. @param lastDate the last day there is: as online */
+    public record PhoneTimes(LocalDate date, LocalDate lastDate, List<PersonTimes> people) {
+        public PhoneTimes {
+            people = List.copyOf(people);
+        }
+    }
+
+    /** @param starts quarter hours; empty: no free time that day */
+    public record PersonTimes(UUID staffId, String name, List<Instant> starts) {
+        public PersonTimes {
+            starts = List.copyOf(starts);
+        }
     }
 
     /**

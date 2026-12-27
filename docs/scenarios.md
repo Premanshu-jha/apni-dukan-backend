@@ -2695,3 +2695,24 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 69.14 | The phone took it and is silent, off, or Android's own switch is off | We can't know. Our team looks at the first 20 bookings by hand | - | GAP (known) |
 | 69.15 | Two servers look at once | Nothing twice | BAI `whatIsOldIsForgotten…` | OK-tested |
 | 69.16 | A field agent, an owner or a customer asks for the list | 403 `SUPPORT_ONLY`; outside the team as for every admin page | BAI `noDeviceAtAll…` | OK-tested |
+
+## 70. Booked by phone (27 Dec 2026; V328 to V330)
+
+`PBI` = `PhoneBookingsIntegrationTest`. README: "Booked by phone". Screens: the partner app's builder, from the contract.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 70.1 | He picks a day and services | Each person's free quarter hours; none for who is on leave or full; days as online, others 400 | PBI `offersEachPersons…` | OK-tested |
+| 70.2 | He writes it down | On its day and in Bookings; no longer offered online; nobody is told; the number for the owner and helpers only | PBI `takesTheTimeOnline…` | OK-tested |
+| 70.3 | A booking, break, leave or closed day is there, or is made at the same moment | One of the two is refused, nothing is moved | PBI `neverOver…`, `ofTwoAtTheSameMoment…` | OK-tested |
+| 70.4 | Outside the person's hours, too far ahead, a time that has passed, no name, a wrong number | Refused with the reason, nothing saved | PBI `neverOver…` | OK-tested |
+| 70.5 | A double tap, an answer lost on the way | One booking; the same key for another time is refused | PBI `aRetryIsTheSameOne…` | OK-tested |
+| 70.6 | The caller calls off, or it was a mistake | One tap: free online at once, name and number gone, no strike, no message | PBI `oneTap…` | OK-tested |
+| 70.7 | They come | Start without a code; counts in the money and for loyalty as a walk-in; the reward of that number is used | PBI `whoComes…` | OK-tested |
+| 70.8 | Nobody comes | Missed after 10 minutes by itself, no strike; name and number go the night after that day, also when written down a week before | PBI `whoDoesntCome…` | OK-tested |
+| 70.9 | A regular's last visit was 12 months ago, and they phoned since | The old visits' number and name go; the phone booking keeps its own | PBI `theTwelveMonths…` | OK-tested |
+| 70.10 | The caller asks for another time | Take it off, add it again | - | INCONVENIENCE (on purpose, first version) |
+| 70.11 | The barber doesn't know that the owner wrote something down for him | It stands on his day; no message | read | INCONVENIENCE (known) |
+| 70.12 | The caller also books in the app | Two bookings: we don't join a number said on the phone with an account | read | INCONVENIENCE (known) |
+| 70.13 | The salon is hidden, paused or has no public number | Works: it is the salon's own book | read | OK-untested |
+| 70.14 | Today's partner app | Shows it as a walk-in kept for later; can start, give away and cancel it | read | OK-untested |
