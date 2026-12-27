@@ -680,12 +680,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 case "subscription.halted", "subscription.cancelled" -> {
                     if (kept && !play) {
                         Row after = store.find(row.shopId()).orElseThrow();
-                        tell(row.shopId(), "SUBSCRIPTION_STOPPED", "AutoPay stopped",
-                                "AutoPay for your salon has stopped. Your salon stays on Clozest until "
-                                        + day(after.accessUntil()) + "; open Clozest to pay and keep taking online "
-                                        + "bookings.", now,
-                                Notifications.Text.of("SUBSCRIPTION_STOPPED",
-                                        Map.of("day", dayValue(after.accessUntil()))));
+                        tellStopped(after, "SUBSCRIPTION_STOPPED", "AutoPay stopped", "AutoPay for your salon has stopped. ",
+                                "pay and keep taking online bookings.", now);
                     }
                 }
                 default -> {
@@ -1274,41 +1270,67 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public static final String APPLIED_REFUNDING_CLOSED = "REFUNDING_CLOSED";
     public static final String APPLIED_REFUNDING_AFTER_STOP = "REFUNDING_AFTER_STOP";
 
-    /** "Check the payment again": the paid invoices read, those applied, and the subscription after. */
-    public record PaymentCheck(int paidInvoices, List<Applied> applied, View subscription) {
+    /**
+     * "Check the payment again": the paid invoices read, those applied, and the subscription after.
+     * @param notAtRazorpay the salon's subscriptions Razorpay doesn't know (made with other keys, the test ones say)
+     */
+    public record PaymentCheck(int paidInvoices, List<Applied> applied, View subscription, List<String> notAtRazorpay) {
 
         public PaymentCheck {
+            notAtRazorpay = List.copyOf(notAtRazorpay);
             applied = List.copyOf(applied);
         }
     }
 
     /**
      * A super admin's "check the payment again" (the admin website, for a salon that paid but shows unpaid: a webhook
-     * lost): the salon's Razorpay subscription's paid invoices (the newest 100) are read from Razorpay, and each one
-     * paying for time after the salon's paid-up day is applied exactly as its subscription.charged webhook would be
+     * lost): the paid invoices (the newest 100) of the salon's Razorpay subscription, and of those stopped before (Neha's R1: a payment
+     * made just before a stop is the salon's all the same), are read from Razorpay, and each one
+     * not in the ledger is applied exactly as its subscription.charged webhook would be
      * (the same code, once per payment: event id "check:<payment>"), oldest first. Outside any transaction (Razorpay
-     * is read first). 409 SUBSCRIPTION_NOT_STARTED, 409 NO_AUTOPAY (no Razorpay subscription), 503
+     * is read first). 409 SUBSCRIPTION_NOT_STARTED, 409 NO_AUTOPAY (never a Razorpay subscription), 503
      * PAYMENTS_UNAVAILABLE.
      */
     public PaymentCheck checkPayments(UUID shopId) {
         Row row = store.find(shopId).orElseThrow(SubscriptionService::notStarted);
-        if (row.subscriptionId() == null) {
+        Set<String> asked = new java.util.LinkedHashSet<>();
+        if (row.subscriptionId() != null) {
+            asked.add(row.subscriptionId());
+        }
+        store.stopped(shopId, STOPPED_ASKED).forEach(s -> asked.add(s.subscriptionId()));
+        if (asked.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT, "NO_AUTOPAY", "This salon has no Razorpay AutoPay to check.");
         }
-        String subscriptionId = row.subscriptionId();
-        List<RazorpayGateway.PaidInvoice> invoices = razorpay.paidInvoices(subscriptionId, 0);
-        // M2: every paid invoice whose payment isn't in the ledger, whatever month it paid for, so a lost second
-        // charge for a month already paid is found too (and refunded in full, as its webhook would have)
-        List<RazorpayGateway.PaidInvoice> missed = invoices.stream()
-                .filter(i -> i.periodEnd() != null && ledger.chargeAmount(i.paymentId()).isEmpty())
-                .sorted(java.util.Comparator.comparing(RazorpayGateway.PaidInvoice::periodEnd)).toList();
+        RazorpayGateway.Together together = razorpay.within(ASK_FOR);
+        List<String> unknown = new java.util.ArrayList<>();
+        // By payment: which subscription took it
+        Map<String, Missed> found = new java.util.LinkedHashMap<>();
+        int paidInvoices = 0;
+        for (String subscriptionId : asked) {
+            try {
+                List<RazorpayGateway.PaidInvoice> invoices = together.paidInvoices(subscriptionId);
+                paidInvoices += invoices.size();
+                // M2: every paid invoice whose payment isn't in the ledger, whatever month it paid for, so a lost second
+                // charge for a month already paid is found too (and refunded in full, as its webhook would have)
+                invoices.stream().filter(i -> i.periodEnd() != null && ledger.chargeAmount(i.paymentId()).isEmpty())
+                        .forEach(i -> found.putIfAbsent(i.paymentId(), new Missed(subscriptionId, i)));
+            } catch (RazorpayGateway.UnknownToRazorpay e) {
+                unknown.add(subscriptionId);
+            }
+        }
+        List<Missed> missed = found.values().stream().sorted(java.util.Comparator.comparing(m -> m.invoice().periodEnd())).toList();
         List<Applied> applied = new java.util.ArrayList<>();
         if (!missed.isEmpty()) {
-            JsonNode sub = razorpay.subscriptionEntity(subscriptionId);
-            for (RazorpayGateway.PaidInvoice i : missed) {
+            Map<String, JsonNode> subs = new java.util.HashMap<>();
+            for (Missed m : missed) {
+                RazorpayGateway.PaidInvoice i = m.invoice();
+                JsonNode sub = subs.computeIfAbsent(m.subscriptionId(), razorpay::subscriptionEntity);
                 JsonNode payment = razorpay.paymentEntity(i.paymentId());
                 tools.jackson.databind.node.ObjectNode subAtInvoice = (tools.jackson.databind.node.ObjectNode) sub.deepCopy();
+                subAtInvoice.put("id", m.subscriptionId());
                 subAtInvoice.put("current_end", i.periodEnd().getEpochSecond());
+                // A stopped one is no salon's row any more: its notes say whose it is, and here we know
+                subAtInvoice.putObject("notes").put("shop_id", shopId.toString());
                 // L2: the plan this payment paid for, by its amount, never the subscription's plan of now (it may
                 // have changed since); none matching: no plan (credited as the salon's own)
                 Optional<Plan> paidFor = planOfAmount(payment.path("amount").asLong(-1));
@@ -1347,8 +1369,17 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 applied.add(new Applied(i.paymentId(), i.periodEnd(), did));
             }
         }
-        return new PaymentCheck(invoices.size(), applied, forAdmin(shopId));
+        return new PaymentCheck(paidInvoices, applied, forAdmin(shopId), unknown);
     }
+
+    /** A paid invoice whose payment we haven't counted, and the subscription it is of. */
+    private record Missed(String subscriptionId, RazorpayGateway.PaidInvoice invoice) {
+    }
+
+    /** The stopped subscriptions Razorpay is asked about, the newest first. */
+    static final int STOPPED_ASKED = 20;
+    /** All the questions of one tap together: a person waits for them. */
+    static final Duration ASK_FOR = Duration.ofSeconds(10);
 
     /** The plan whose monthly price is exactly this many paise (a month's charge), if one is. */
     static Optional<Plan> planOfAmount(long paise) {
@@ -1613,11 +1644,23 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * owners are told in the app who stopped it, that nothing more is charged, and until when the salon stays on.
      */
     void tellStoppedByClozest(UUID shopId, Instant now) {
-        store.find(shopId).ifPresent(after -> tell(shopId, "SUBSCRIPTION_STOPPED_CLOZEST",
-                "AutoPay stopped by Clozest", "Clozest support stopped your salon's AutoPay, so nothing more is "
-                        + "charged. Your salon stays on Clozest until " + day(after.accessUntil()) + "; open Clozest to "
-                        + "set up AutoPay again.", now,
-                Notifications.Text.of("SUBSCRIPTION_STOPPED_CLOZEST", Map.of("day", dayValue(after.accessUntil())))));
+        store.find(shopId).ifPresent(after -> tellStopped(after, "SUBSCRIPTION_STOPPED_CLOZEST", "AutoPay stopped by Clozest",
+                "Clozest support stopped your salon's AutoPay, so nothing more is charged. ", "set up AutoPay again.", now));
+    }
+
+    /**
+     * AutoPay stopped: {@code what}, then the last day customers still find the salon (Neha's R3: never the end of the trial or the month,
+     * which may be over), or that they don't any more ({@code type}_HIDDEN).
+     */
+    private void tellStopped(Row after, String type, String title, String what, String then, Instant now) {
+        if (now.isBefore(after.bookableUntil())) {
+            Instant lastDay = after.bookableUntil().minusSeconds(1);   // the midnight that closes it
+            tell(after.shopId(), type, title, what + "Your salon stays on Clozest until " + day(lastDay) + "; open Clozest to " + then, now,
+                    Notifications.Text.of(type, Map.of("day", dayValue(lastDay))));
+        } else {
+            tell(after.shopId(), type, title, what + "Your salon is hidden on Clozest and takes no new online bookings; open Clozest to pay and "
+                    + "show it again.", now, Notifications.Text.of(type + "_HIDDEN", Map.of()));
+        }
     }
 
     /** To the salon's owner, in English here and as {@code text} for an owner who reads another language. */

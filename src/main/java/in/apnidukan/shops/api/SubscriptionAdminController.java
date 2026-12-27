@@ -46,14 +46,20 @@ public class SubscriptionAdminController {
         return admin.stopAutoPay(me(), id, body.reason());
     }
 
-    /** 200 {paidInvoices, applied: [{paymentId, periodEnd, result}], subscription}; 409 NO_AUTOPAY; 503. */
+    /** 200 {paidInvoices, applied: [{paymentId, periodEnd, result}], subscription, notAtRazorpay}; 409 NO_AUTOPAY; 503. */
     @PostMapping("/api/v1/admin/shops/{id}/subscription/check-payment")
     public SubscriptionService.PaymentCheck checkPayment(@PathVariable UUID id) {
         return admin.checkPayment(me(), id);
     }
 
-    /** @param overrideReason needed when Clozest brought the salon new customers */
-    public record GiveFreeDays(String reason, String overrideReason) {
+    /**
+     * @param overrideReason needed when Clozest brought the salon new customers
+     * @param notAtRazorpay  the subscriptions of a 409 NOT_AT_RAZORPAY, once somebody searched for them in Razorpay's dashboard in vain
+     */
+    public record GiveFreeDays(String reason, String overrideReason, List<String> notAtRazorpay) {
+        public GiveFreeDays {
+            notAtRazorpay = notAtRazorpay == null ? List.of() : notAtRazorpay.stream().filter(java.util.Objects::nonNull).toList();
+        }
     }
 
     /** Whether the salon may get 30 more free days, and what Clozest brought it so far. 409 SUBSCRIPTION_NOT_STARTED. */
@@ -65,7 +71,7 @@ public class SubscriptionAdminController {
     /** Once a salon; see FreeDays.give for what is refused. */
     @PostMapping("/api/v1/admin/shops/{id}/subscription/free-days")
     public FreeDays.View giveFreeDays(@PathVariable UUID id, @RequestBody GiveFreeDays body) {
-        return freeDays.give(me(), id, body.reason(), body.overrideReason());
+        return freeDays.give(me(), id, body.reason(), body.overrideReason(), body.notAtRazorpay());
     }
 
     @GetMapping("/api/v1/admin/subscriptions/refunds/failing")

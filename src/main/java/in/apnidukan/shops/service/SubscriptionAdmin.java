@@ -137,7 +137,8 @@ public class SubscriptionAdmin {
                 : check.applied().size() + " applied (" + String.join(", ", check.applied().stream()
                         .map(a -> a.paymentId() + ": " + a.result()).toList()) + ")";
         String note = "Payment checked again with Razorpay by a super admin: " + check.paidInvoices()
-                + " paid invoices, " + found;
+                + " paid invoices, " + found + (check.notAtRazorpay().isEmpty() ? "" : "; Razorpay doesn't know "
+                + String.join(", ", check.notAtRazorpay()));
         transactions.executeWithoutResult(s -> review.addEvent(shopId, clock.instant(), adminId, true,
                 ShopEventType.NOTE, null, note.length() <= 500 ? note : note.substring(0, 500), List.of()));
         return check;

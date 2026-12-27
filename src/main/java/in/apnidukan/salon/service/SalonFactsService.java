@@ -43,6 +43,11 @@ class SalonFactsService implements SalonFacts {
     }
 
     @Override
+    public Booked booked(UUID shopId) {
+        return dashboard.booked(shopId);
+    }
+
+    @Override
     public boolean hasOpeningHours(UUID shopId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM salon_hours WHERE shop_id = ?)", Boolean.class, shopId));
