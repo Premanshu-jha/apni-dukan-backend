@@ -1,7 +1,7 @@
 """27 Dec 2026. The new apps, the admin and the new server together: a salon signs up, is approved, sets up staff and prices; a customer
 books somebody by name, moves, cancels; "I can't find the salon"; "Somebody else"; loyalty. MODE night: today's customer app, number rule not on yet."""
 from lib import *
-NEW = MODE == 'new'; QUICK = bool(os.environ.get('QUICK')); TIME = re.compile(r'^\d+:\d\d [AP]M to '); NAME = 'Sunita Family Salon'; OWN, HER, CUS = '9000000051', '9000000052', '9100000041'
+NEW = MODE in ('new', 'today'); QUICK = bool(os.environ.get('QUICK')); TIME = re.compile(r'^\d+:\d\d [AP]M to '); NAME = 'Sunita Family Salon'; OWN, HER, CUS = '9000000051', '9000000052', '9100000041'
 def photo(w, name):
     w.page.get_by_role('button', name=name).first.click(); cam = w.page.get_by_role('dialog').last; s = cam.get_by_role('button', name='Take the photo'); expect(s).to_be_enabled(timeout=15000); photo.n += 1; w.page.wait_for_timeout(700 + 900 * photo.n); s.click(); w.settle(300); cam.get_by_role('button', name=re.compile('^(Use this photo|Use it anyway)$')).click(); w.settle(1200)
 photo.n = 0

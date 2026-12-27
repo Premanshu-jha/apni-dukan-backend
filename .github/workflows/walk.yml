@@ -2,7 +2,7 @@
 name: Walk
 on:
   push:
-    branches: [throwaway/vikram-walk-2026-12-27]
+    branches: [throwaway/vikram-walk-next-2026-12-27]
 permissions:
   contents: read
 concurrency: { group: "vikram-walk-${{ github.run_id }}", cancel-in-progress: false }
@@ -15,8 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: main, mode: new, suite: 'walk27.py', pol: '2026-12-27', pub: '2026-12-27' }
-          - { name: policyday, mode: new, suite: 'c8.py', pol: '2026-12-25' }
+          - { name: main, mode: new, suite: 'walk27.py', pol: '2026-12-28', pub: '2026-12-27' }
+          - { name: next, mode: new, suite: 'next.py', pol: '2026-12-28', pub: '2026-12-27' }
+          - { name: policyday-from-25, mode: new, suite: 'c8next.py', pol: '2026-12-25' }
+          - { name: policyday-from-27, mode: new, suite: 'c8next.py', pol: '2026-12-27', pub: '2026-12-27' }
+          - { name: todays-apps, mode: today, suite: 'walk27.py', pol: '2026-12-27', pub: '2026-12-27' }
+          - { name: swap, mode: swap, suite: 'swapnext.py', pol: '2026-12-27', pub: '2026-12-27' }
     services:
       db:
         image: postgis/postgis:16-3.4
@@ -32,14 +36,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with: { path: tools-branch, persist-credentials: false }
+      # The heads of the round (NEW_*) and what is live (LIVE_*): change them here only
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: backend, ref: 81df285557361b11e29c4383f06c8cc4ef586554, persist-credentials: false, fetch-depth: 0 }
+        with: { path: backend, ref: "${{ (matrix.mode == 'swap') && '96271b0b4d236896c9520d52604fdb7b3595ec1e' || '749d40c6abb325650dfc173e363104a257d50a24' }}", persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ matrix.mode != 'new' && 'cdaa0b10158a165add07ac44454844c32b9a4efb' || '228fc6f46367de4018c02bc36f0604293fc7b593' }}", persist-credentials: false }
+        if: matrix.mode == 'swap'
+        with: { path: backend2, ref: 749d40c6abb325650dfc173e363104a257d50a24, persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && '191627f5bd1a1951ae55dbb1e7921a37bee05391' || '5a8c19a0767b3997a7ab83ae9f8301690d2d8c25' }}", persist-credentials: false }
+        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && 'b69adcd339af46f7d6846d064401b7a234598aca' || '22cf3695f4e1c02d5f61d7f61291def26373bb6d' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '83edfa481e9cc3428c5ffdbef55b7168c9f0b4ef' || '3bbc1506cf6fbc04d3d44b7c28b59eb4f09f90bc' }}", persist-credentials: false }
+        if: matrix.mode == 'swap'
+        with: { path: customer2, repository: Premanshu-jha/apni-dukan-customer, ref: 22cf3695f4e1c02d5f61d7f61291def26373bb6d, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && '1da0d97f077ee8f66e0def7c46e724c72f34a469' || 'c9b7b3817db4d5ef04aa0c351522fc0cb4573319' }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.mode == 'swap'
+        with: { path: partner2, repository: Premanshu-jha/apni-dukan-partner, ref: c9b7b3817db4d5ef04aa0c351522fc0cb4573319, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ (matrix.mode == 'swap' || matrix.mode == 'today') && '504cc984715c7a7578019a5001c2cf1a48503e04' || '58555289f92b387453b6ab23d8e018545d5a7a12' }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.mode == 'swap'
+        with: { path: admin2, repository: Premanshu-jha/apni-dukan-admin, ref: 58555289f92b387453b6ab23d8e018545d5a7a12, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: startsWith(matrix.suite, 'WORLD')
         with: { path: site, repository: Premanshu-jha/clozest-websites, ref: 1122d5a5fe848591eecd4d425a608f9c7f1479ca, persist-credentials: false }
@@ -49,7 +66,7 @@ jobs:
         run: for b in backend backend2; do [ -d $b ] && (cd $b && mvn -q -B package -Dmaven.test.skip=true -Dspotbugs.skip 2>&1 | tail -40; ls -la target/*.jar); done; true
       - name: Build the apps
         run: |
-          for a in customer partner admin customer2 partner2; do [ -d $a ] || continue
+          for a in customer partner admin customer2 partner2 admin2; do [ -d $a ] || continue
             printf 'VITE_API_URL=http://localhost:58080\nPHOTO_ORIGIN=http://localhost:59000\nVITE_MAP_TILES=http://localhost:59000/tiles/{z}/{x}/{y}.png\nVITE_KIRANA_ENABLED=false\n' > $a/.env.local
             (cd $a && npm ci --no-audit --no-fund >/dev/null 2>&1 && npm run build 2>&1 | tail -3)
           done

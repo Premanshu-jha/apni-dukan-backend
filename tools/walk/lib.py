@@ -122,6 +122,22 @@ class Walker:
         return self.page.evaluate(r'''() => [...document.querySelectorAll('button,a[href],input,select,textarea,[role=button],[role=switch],[role=radio],[role=checkbox],[role=tab]')].filter(e => e.getBoundingClientRect().height > 0).map(e => (e.getAttribute('role') || e.tagName.toLowerCase()) + ':' + (e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.innerText || e.placeholder || '').trim().replace(/\s+/g, ' ').slice(0, 60) + (e.disabled || e.ariaDisabled === 'true' ? ' [off]' : ''))''')
 
 RESULTS = []
+def ask(who, m, path, body=None, key=None):
+    """The answer with its status, no exception."""
+    for i in range(3):
+        r = requests.request(m, API + '/api/v1' + path, json=body, headers={'X-Clozest-Client': CLIENT[who.side], 'Origin': URL[who.side], 'Authorization': 'Bearer ' + (who.t or ''), 'Idempotency-Key': key or str(uuid.uuid4())}, timeout=60)
+        if r.status_code != 429: break
+        relax(); time.sleep(1)
+    try: return r.status_code, r.json()
+    except ValueError: return r.status_code, None
+def until(f, s=90, every=2, what='it'):
+    """Waits for the server's jobs."""
+    t = time.time()
+    while time.time() - t < s:
+        x = f()
+        if x: return x
+        time.sleep(every)
+    raise RuntimeError(f'{what}: not after {s} s')
 def in_view(w, pattern):
     return w.page.evaluate("p => { const r = new RegExp(p); for (const e of document.querySelectorAll('main *')) { if ([...e.childNodes].some(n => n.nodeType === 3 && r.test(n.textContent))) { const b = e.getBoundingClientRect(); if (b.height > 1) return { text: e.innerText.slice(0, 80), top: b.top | 0, visible: b.top < innerHeight - 60 && b.bottom > 56, screen: innerHeight } } } return null }", pattern)
 @contextmanager

@@ -6,5 +6,6 @@ case $1 in
   server) stop SNAPSHOT.jar; bash server.sh backend2;;
   policy) stop SNAPSHOT.jar; bash server.sh backend;;
   back) stop SNAPSHOT.jar; bash server.sh backend;;
+  apps1) stop 'vite preview'; bash sites.sh; sleep 5; curl -fsS localhost:5302 >/dev/null && curl -fsS localhost:5301 >/dev/null;;
   apps) stop 'vite preview'; bash sites.sh 2; sleep 5; curl -fsS localhost:5302 >/dev/null && curl -fsS localhost:5301 >/dev/null;;
 esac
