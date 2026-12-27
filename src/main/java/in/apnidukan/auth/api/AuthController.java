@@ -220,7 +220,7 @@ public class AuthController {
      */
     @PostMapping("/me/phone")
     public TokenResponse changePhone(@Valid @RequestBody ChangePhone body, HttpServletRequest request) {
-        return moved(auth.changePhone(currentUser.get().userId(), currentUser.get().sessionId(), body.newPhone(),
+        return tokens(auth.changePhone(currentUser.get().userId(), currentUser.get().sessionId(), body.newPhone(),
                 body.phoneCode(), body.secondCode(), body.device(), client.of(request)), request);
     }
 
@@ -301,12 +301,7 @@ public class AuthController {
     }
 
     private TokenResponse tokens(AuthTokens t, HttpServletRequest request) {
-        return TokenResponse.from(t, consent(t.user(), request), null);   // a refresh runs all day: nothing more is read for it
-    }
-
-    /** After the number changed: the app says whether customers see the new one. */
-    private TokenResponse moved(AuthTokens t, HttpServletRequest request) {
-        return TokenResponse.from(t, consent(t.user(), request), numberSeen.byCustomers(t.user().getId()));
+        return TokenResponse.from(t, consent(t.user(), request));
     }
 
     private AuthResponses.Consent consent(User user) {
@@ -351,7 +346,7 @@ public class AuthController {
     /** Both codes correct → your account now uses the new phone; all old sessions are signed out. */
     @PostMapping("/recover/complete")
     public TokenResponse completeRecovery(@Valid @RequestBody CompleteRecovery body, HttpServletRequest request) {
-        return moved(auth.completeRecovery(body.email(), body.emailCode(), body.newPhone(),
+        return tokens(auth.completeRecovery(body.email(), body.emailCode(), body.newPhone(),
                 body.phoneCode(), body.device(), client.of(request)), request);
     }
 }

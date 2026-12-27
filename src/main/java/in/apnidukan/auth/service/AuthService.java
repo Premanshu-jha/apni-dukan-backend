@@ -714,7 +714,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         background.runAlways("account-moved email", () -> email.send(address, "Your Clozest account moved to a new phone",
                 "Your account now uses the phone number ending " + ending + ". Every other device was signed out."
                         + customersSee(seen[0]) + "\n\nIf this wasn't you, contact Clozest support immediately."));
-        return tokens;
+        return tokens.moved(seen[0]);
     }
 
     public User me(UUID userId) {
@@ -927,7 +927,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
                     "Your account now uses the phone number ending " + ending + ". Every other device was signed out."
                             + customersSee(seen[0]) + "\n\nIf this wasn't you, contact Clozest support immediately."));
         }
-        return tokens;
+        return tokens.moved(seen[0]);
     }
 
     /** Which second code this account needs for this move, and its key. */
@@ -1337,7 +1337,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         tokenStore.insert(refreshId, user.getId(), Hashing.sha256Hex(refresh), trimDevice(device), now,
                 refreshExpires, sessionId);
         return new AuthTokens(access.token(), access.expiresAt(), refresh, refreshExpires, user, newUser,
-                user.isAdmin() && !adminNow);
+                user.isAdmin() && !adminNow, null);
     }
 
     /**

@@ -26,7 +26,8 @@ public final class AuthResponses {
      *                        admin website
      * @param customersSeePhone he owns a salon whose page shows customers this phone, whatever it is changed to: said before he
      *                        changes it (SignInNumberSeen). Null: not looked up in this answer (sign-in, refresh, the admin
-     *                        website's step); GET /auth/me has it
+     *                        website's step); GET /auth/me has it. After "lost phone" with
+     *                        the number it has already: false, as nothing changed
      */
     public record UserResponse(UUID id, String phone, String name, String email, boolean emailVerified,
                                boolean admin, AdminRole adminRole, String language, boolean adminCodeNeeded,
@@ -49,9 +50,9 @@ public final class AuthResponses {
     public record TokenResponse(String accessToken, Instant accessExpiresAt,
                                 String refreshToken, Instant refreshExpiresAt,
                                 UserResponse user, boolean newUser) {
-        static TokenResponse from(AuthTokens t, Consent consent, Boolean customersSeePhone) {
+        static TokenResponse from(AuthTokens t, Consent consent) {
             return new TokenResponse(t.accessToken(), t.accessExpiresAt(), t.refreshToken(), t.refreshExpiresAt(),
-                    UserResponse.from(t.user(), t.adminCodeNeeded(), consent, customersSeePhone), t.newUser());
+                    UserResponse.from(t.user(), t.adminCodeNeeded(), consent, t.customersSeePhone()), t.newUser());
         }
     }
 

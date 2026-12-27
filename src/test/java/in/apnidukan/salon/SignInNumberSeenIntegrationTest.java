@@ -66,7 +66,9 @@ class SignInNumberSeenIntegrationTest extends SalonPageTestBase {
         // The same way again with the number it has already: nothing changed, nothing is said
         LAST_SMS.clear();
         LAST_EMAIL.clear();
-        ok(recover(owner, NEW));
+        Object again = field(ok(recover(owner, NEW)), "user");
+        assertThat(field(again, "customersSeePhone")).as("nothing for the app to say").isEqualTo(false);
+        assertThat(seesPhone(owner)).isEqualTo(true);
         assertThat(news(owner)).containsExactly(TOLD);
         assertThat(movedEmail(owner)).doesNotContain("Customers see");
     }
