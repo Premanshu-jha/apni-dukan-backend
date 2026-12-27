@@ -8,7 +8,7 @@ API = os.environ.get('API', 'http://localhost:58080'); LOG = os.environ.get('BAC
 URL = {'customer': 'http://localhost:5301', 'partner': 'http://localhost:5302', 'admin': 'http://localhost:5303'}
 CLIENT = {'customer': 'customer-web', 'partner': 'partner-web', 'admin': 'admin-web'}
 KEY = {'customer': 'ad.session', 'partner': 'adp.session', 'admin': 'ada.session'}
-POLICY = os.environ.get('POLICY', '2026-12-24'); IST = timezone(timedelta(hours=5, minutes=30))
+POLICY = os.environ.get('POLICY', '2026-12-25'); IST = timezone(timedelta(hours=5, minutes=30))
 MODE = os.environ.get('MODE', 'new'); NEW_APP, NEW_SERVER = MODE != 'server-first', MODE != 'apps-first'   # which side is the new one
 os.makedirs(OUT, exist_ok=True); expect.set_options(timeout=8000)
 

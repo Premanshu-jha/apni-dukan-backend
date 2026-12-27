@@ -18,7 +18,7 @@ def salon(phone, owner, name, cat, level, area, lat, lng, services, staff, close
     if 'id' not in s:
         emit('SEEDNOTE', create=str(s)[:400]); s = a('POST', '/shops', {'name': name, 'ownerName': owner, 'addressLine': 'Shop 12, First Floor, Main Road', 'area': area, 'city': 'Hyderabad', 'pincode': '500084', 'latitude': lat, 'longitude': lng, 'type': 'SALON'})
     a.again()
-    o = a.upload('OWNER_PHOTO', photo(owner, phone)); front = a.upload('SHOP_PHOTO', photo(name, phone + 'f')); ins = [a.upload('SHOP_PHOTO', photo(f'Inside {i}', phone + str(i))) for i in range(1, 1 if plain else 5)]
+    o = a.upload('OWNER_PHOTO', photo(owner, phone)); front = a.upload('SHOP_PHOTO', photo(name, phone + 'f')); ins = [a.upload('SHOP_PHOTO', photo(f'Inside {i}', phone + str(i))) for i in range(1, 1 if plain else 4)]
     s = a('GET', '/shops/me'); a('PUT', '/shops/me/photos', {'version': s['version'], 'ownerPhotoFileId': o, 'shopPhotoFileId': front, **({'insidePhotoFileIds': ins} if ins else {}), 'fromCamera': [o, front] + ins})
     video_row(s['id'], a.user['id'])
     a('POST', '/salon/services/batch', {'services': [dict(zip(('name', 'durationMinutes', 'pricePaise', 'priceIsFrom', 'icon', 'returnAfterDays'), x + (21,))) | {'priceChecked': True} for x in services]})
@@ -31,6 +31,7 @@ def salon(phone, owner, name, cat, level, area, lat, lng, services, staff, close
         st = a('POST', '/salon/staff', {'name': who, **({'phone': ph} if ph else {})}); sid = st['id']
         st = a('PUT', f'/salon/staff/{sid}/services', {'version': st['version'], 'serviceIds': [x['id'] for x in sv if which is None or x['name'] in which]})
         a('PUT', f'/salon/staff/{sid}/hours', {'version': st['version'], 'hours': [{'weekday': d['weekday'], 'start': d['open'], 'end': d['close']} for d in days]}); ids.append(sid)
+    n = a('PUT', '/salon/public-number', {'sameAsSignIn': True}, ok=False); emit('SEEDNOTE', number=str(n)[:200])
     s = a('GET', '/shops/me'); a('POST', '/shops/me/submit', {'version': s['version']})
     return {'phone': phone, 'id': s['id'], 'name': name, 'staff': ids, 'services': {x['name']: x['id'] for x in sv}, 'api': a}
 
