@@ -17,6 +17,7 @@ jobs:
         include:
           - { name: main, mode: new, suite: 'walk27.py' }
           - { name: quick, mode: new, suite: 'walk27.py', quick: '1' }
+          - { name: admin, mode: new, suite: 'admin3.py;tickets.py' }
           - { name: night, mode: night, suite: 'walk27.py' }
     services:
       db:
@@ -40,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && '191627f5bd1a1951ae55dbb1e7921a37bee05391' || 'ccdf05f53dbcc30385fe9fb940acdb1d8d7236c7' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '83edfa481e9cc3428c5ffdbef55b7168c9f0b4ef' || '0eb6b041b7a8eedde40d13e72a81dbd547c68884' }}", persist-credentials: false }
+        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '83edfa481e9cc3428c5ffdbef55b7168c9f0b4ef' || '3bbc1506cf6fbc04d3d44b7c28b59eb4f09f90bc' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: startsWith(matrix.suite, 'WORLD')
         with: { path: site, repository: Premanshu-jha/clozest-websites, ref: 1122d5a5fe848591eecd4d425a608f9c7f1479ca, persist-credentials: false }

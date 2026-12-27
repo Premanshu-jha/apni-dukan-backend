@@ -66,7 +66,7 @@ with sync_playwright() as p:
         return re.search(r'/bookings/([0-9a-f-]{36})', c.page.url)[1]
     ri = None
     with step('10 customer: books Lakshmi by name', c, stop=True):
-        bid = pick('Lakshmi'); ri = Api('customer').login(CUS); v = ri('GET', '/bookings/' + bid); emit('NOTE', booking={k: v.get(k) for k in ('status', 'barber', 'requestedBarber', 'pricePaise', 'canMove', 'barberChanged')}); assert v['barber']['name'] == 'Lakshmi' and v['barber']['person'] == 1 and v['requestedBarber']['id'] == LID, v
+        bid = pick('Lakshmi'); ri = Api('customer').login(CUS); v = ri('GET', '/bookings/' + bid); emit('NOTE', booking={k: v.get(k) for k in ('status', 'barber', 'requestedBarber', 'totalPricePaise', 'canMove', 'barberChanged')}); assert v['barber']['name'] == 'Lakshmi' and v['barber']['person'] == 1 and v['requestedBarber']['id'] == LID, v
         n.go('/salon/bookings'); n.see('Riya Sharma'); n.shot('owner-sees', full=True)
     def move(nth=9):
         c.go('/bookings/' + bid); c.tap('Move to another time'); c.settle(500); c.shot('move', full=True); q.get_by_role('button', name=TIME).nth(nth).click(); c.settle(); c.tap(re.compile('^Move to ')); c.settle(1000); c.shot('moved', full=True)
@@ -103,7 +103,11 @@ with sync_playwright() as p:
         for i in range(3):
             k = api_book(ri, {'x': {'id': SID, 'services': SV}}, 'x', ['Haircut'], 0, 12 + i, None); shift(k['bookingNo'], 4); code = db(f"SELECT start_code FROM appointments WHERE id='{k['id']}'")[0][0]
             for w in ('start', 'finish'): r = ask(me, 'POST', f"/salon/appointments/{k['id']}/{w}", {'code': code} if w == 'start' else None); assert r[0] < 300, r
+            for _ in range(80):   # counted by a job once a minute
+                if db(f"SELECT 1 FROM loyalty_visits WHERE appointment_id='{k['id']}'"): break
+                time.sleep(2)
+            else: raise RuntimeError('visit not counted after 160 s')
             db(f"UPDATE loyalty_visits SET day = day - {3 - i}, counted_at = counted_at - interval '{3 - i} days' WHERE appointment_id='{k['id']}'"); db(f"UPDATE appointments SET starts_at = starts_at - interval '{3 - i} days', ends_at = ends_at - interval '{3 - i} days' WHERE id='{k['id']}'")
-        emit('NOTE', visits=db('SELECT day, reward FROM loyalty_visits'), rewards=db('SELECT percent, status FROM loyalty_rewards')); bid = pick('Anyone', nth=5); v = ri('GET', '/bookings/' + bid); emit('NOTE', reward_booking={k: v.get(k) for k in ('pricePaise', 'loyaltyPercent', 'listPricePaise', 'offerPercent')}, screen=[x for x in c.text().split('\n') if 'reward' in x.lower() or '₹' in x][:6]); assert v['pricePaise'] == 13000, v['pricePaise']
+        emit('NOTE', visits=db('SELECT day, reward FROM loyalty_visits'), rewards=db('SELECT percent, status FROM loyalty_rewards')); bid = pick('Anyone', nth=5); v = ri('GET', '/bookings/' + bid); emit('NOTE', reward_booking={k: v.get(k) for k in ('totalPricePaise', 'totalListPricePaise', 'loyaltyKept', 'services')}, screen=[x for x in c.text().split('\n') if 'reward' in x.lower() or '₹' in x][:6]); assert v['totalPricePaise'] == 13000, v['totalPricePaise']
         assert ask(ri, 'POST', f'/bookings/{bid}/cancel')[0] == 200; emit('NOTE', reward_back=db('SELECT status FROM loyalty_rewards'))
     emit('NOTE', bad=[x for w in (n, c, a, l) if w for x in w.net if x['s'] >= 500]); summary(); b.close()
