@@ -88,18 +88,22 @@ public class BookingAlertStore {
     /** A phone got them: forgotten, or off our team's list. */
     public void reached(List<Watched> these, Instant now) {
         if (!these.isEmpty()) {
-            over(these, "REACHED", ", decided = true", now);
+            over(these, "REACHED", true, now);
         }
     }
 
-    /** One our team wasn't told of is forgotten; the others leave its list. */
-    private void over(List<Watched> these, String how, String also, Instant now) {
+    /**
+     * One our team wasn't told of is forgotten; the others leave its list.
+     * @param decided nothing more to hear from their messages
+     */
+    private void over(List<Watched> these, String how, boolean decided, Instant now) {
         jdbc.update(THESE + "DELETE FROM booking_alerts b USING these t WHERE b.appointment_id = t.id AND b.missed_at IS NULL",
                 ps -> arrays(ps, 1, these));
-        jdbc.update(THESE + "UPDATE booking_alerts b SET over = ?, over_at = ?" + also + SAME + "AND b.missed_at IS NOT NULL", ps -> {
+        jdbc.update(THESE + "UPDATE booking_alerts b SET over = ?, over_at = ?, decided = b.decided OR ?" + SAME + "AND b.missed_at IS NOT NULL", ps -> {
             arrays(ps, 1, these);
             ps.setString(3, how);
             ps.setObject(4, AppointmentStore.at(now));
+            ps.setBoolean(5, decided);
         });
     }
 
@@ -130,7 +134,7 @@ public class BookingAlertStore {
 
     /** Somebody of the salon had them on a screen, at the time they were watched for: one the customer moved meanwhile is watched on. */
     public void seen(List<Watched> these, Instant now) {
-        over(these, "SEEN", "", now);
+        over(these, "SEEN", false, now);
     }
 
     /** Our team called the salon. */
