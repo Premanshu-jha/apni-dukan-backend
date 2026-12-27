@@ -53,7 +53,7 @@ class PhoneBookingsIntegrationTest extends SalonPageTestBase {
         for (String no : List.of("2027-01-07", "2026-12-29")) {
             Reply r = times(no, owner);
             assertThat(r.status()).isEqualTo(400);
-            assertThat((Map<?, ?>) r.details()).containsOnlyKeys("date");
+            assertThat(wrong(r)).isEqualTo("date");
         }
         UUID barber = person();
         TestData.member(jdbc, salon, barber, "BARBER");
@@ -116,15 +116,14 @@ class PhoneBookingsIntegrationTest extends SalonPageTestBase {
         ok(phoned(owner, Instant.parse("2027-01-06T05:30:00Z"), ravi, null));
         // What a booking by phone needs
         Instant at = TOMORROW_11.plus(Duration.ofHours(4));
-        assertThat((Map<?, ?>) add(owner, UUID.randomUUID(), body(at, ravi, "name", null)).details()).containsOnlyKeys("name");
-        assertThat((Map<?, ?>) add(owner, UUID.randomUUID(), body(at, ravi, "startAt", null)).details()).containsOnlyKeys("startAt");
-        assertThat((Map<?, ?>) add(owner, UUID.randomUUID(), body(at, ravi, "phone", CALLER, "whatsappOk", true, "waWords", "2026-12-25"))
-                .details()).containsOnlyKeys("whatsappOk");
+        assertThat(wrong(add(owner, UUID.randomUUID(), body(at, ravi, "name", null)))).isEqualTo("name");
+        assertThat(wrong(add(owner, UUID.randomUUID(), body(at, ravi, "startAt", null)))).isEqualTo("startAt");
+        assertThat(wrong(add(owner, UUID.randomUUID(), body(at, ravi, "phone", CALLER, "whatsappOk", true, "waWords", "2026-12-25")))).isEqualTo("whatsappOk");
         assertThat(add(owner, UUID.randomUUID(), body(at, ravi, "phone", "12345")).code()).isEqualTo("INVALID_PHONE");
         assertThat(add(owner, UUID.randomUUID(), body(at, ravi, "expectedPricePaise", 1)).code()).isEqualTo("PRICE_CHANGED");
         // Without the mark, a later time is still today's only
         Reply walkIn = add(owner, UUID.randomUUID(), body(at, ravi, "byPhone", null));
-        assertThat((Map<?, ?>) walkIn.details()).containsOnlyKeys("startAt");
+        assertThat(wrong(walkIn)).isEqualTo("startAt");
     }
 
     @Test
@@ -239,6 +238,14 @@ class PhoneBookingsIntegrationTest extends SalonPageTestBase {
     }
 
     // ---------- helpers ----------
+
+    /** The one field it was refused for. */
+    private static Object wrong(Reply r) {
+        assertThat(r.code()).as(r.text()).isEqualTo("VALIDATION_FAILED");
+        Map<?, ?> fields = (Map<?, ?>) r.details();
+        assertThat(fields.size()).as(r.text()).isEqualTo(1);
+        return fields.keySet().iterator().next();
+    }
 
     private Reply times(String date, UUID who) {
         return get("/salon/walk-ins/times?services=" + haircut + (date == null ? "" : "&date=" + date), who);

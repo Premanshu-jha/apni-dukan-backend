@@ -3400,6 +3400,26 @@ People phone, now that every salon shows a number. The salon writes the time dow
 
 **Rollback:** an older server reads them as walk-ins kept for later: started, cancelled and missed as before.
 
+### 30 more free days, and what Clozest brought (V331; deploy the backend first; no change for today's apps)
+
+- **`FreeDays`: a super admin gives a salon 30 more free days**, once (the table's key, also for two at the same moment), with a reason. Meant for
+  one that Clozest brought no new customer; for another only with a second reason. The number shown is the one on the owner's Dashboard, for all time: people whose first
+  online booking there was done, those who work there left out.
+- It moves the trial's end and nothing else; all that hangs on it follows: Pro's features, the messages before the end (they start again for the new
+  one), being hidden. A trial that is over gets 30 full days from now, and a hidden salon is found again at once.
+- **AutoPay approved in the trial** takes the first payment on the day it was approved for, and Razorpay doesn't let that day be moved. So it is stopped in the same step,
+  after the super admin confirmed it (409 `AUTOPAY_ON`), and the owner is told to set it up again. A payment screen he has open is cancelled too.
+- Not for a salon that paid already, whose first payment is due now, or that is closed. On the salon's timeline: who, both reasons, the number.
+- **The messages before the trial ends** begin with "4 people booked you on Clozest for the first time." (`{came}` in the texts; nothing at 0): a week before for
+  owners without AutoPay, 3 days before AutoPay's first payment for the others.
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET`, `POST /admin/shops/{id}/subscription/free-days` | new; super admins | admin website: on a salon's page |
+| `SUBSCRIPTION_FREE_DAYS` | new message to the owner | none |
+
+**Rollback:** nothing to do; the trial keeps its new end.
+
 ### Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration, no app change)
 
 Before this, nothing would have told us about a break-in: every log line was plain text tagged `info`, and a copied

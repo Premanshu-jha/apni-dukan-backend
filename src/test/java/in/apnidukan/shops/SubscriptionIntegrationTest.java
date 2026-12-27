@@ -1778,6 +1778,171 @@ class SubscriptionIntegrationTest {
         assertThat(RAZORPAY_BODIES.get(RAZORPAY_BODIES.size() - 1)).doesNotContain("start_at");
     }
 
+    // ---------- 30 more free days (FreeDays), and what Clozest brought ----------
+
+    @Test
+    void thirtyMoreFreeDaysOnceASalonWithProTheMessagesAndTheTimelineFollowing() {
+        assertThat(freeDays().code()).isEqualTo("SUBSCRIPTION_NOT_STARTED");
+        approve();
+        assertThat(freeDays().body()).containsEntry("newCustomers", 0).containsEntry("trialEndsAt", "2026-12-10T04:30:00Z")
+                .containsEntry("until", "2027-01-09T04:30:00Z").containsEntry("autoPay", false).containsEntry("blocked", null)
+                .containsEntry("given", null);
+        UUID agent = person("9000000010");
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", agent);
+        assertThat(give(Map.of("reason", "No new customer yet"), agent).code()).isEqualTo("SUPER_ADMIN_ONLY");
+        assertThat(get(FREE_DAYS + salon + "/subscription/free-days", agent).code()).isEqualTo("SUPER_ADMIN_ONLY");
+        assertThat(give(Map.of("reason", "no"), boss).code()).isEqualTo("VALIDATION_FAILED");
+        // A payment screen he left open is for the old day: no longer good
+        String open = (String) post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner).body().get("subscriptionId");
+        // A week before the end he is asked to pay; then the days are given
+        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(23)));
+        assertThat(notices.runOnce()).isEqualTo(1);
+        Reply given = give(Map.of("reason", "No new customer yet"), boss);
+        assertThat(given.status()).as(given.text()).isEqualTo(200);
+        assertThat(given.body()).containsEntry("trialEndsAt", "2027-01-09T04:30:00Z").containsEntry("blocked", "ALREADY_GIVEN");
+        assertThat(given.text()).contains("\"by\":\"Prem\"").contains("No new customer yet");
+        assertThat(CANCELLED).containsExactly(open);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_FREE_DAYS' AND user_id = '" + owner + "' AND title = '30 more free "
+                + "days' AND body = 'Your free trial now ends on 9 Jan 2027. Nothing to pay before then.'")).isEqualTo(1);
+        assertThat(count("shop_events WHERE note = '30 more free days given by a super admin, to 9 Jan 2027: No new customer yet. "
+                + "New customers through Clozest: 0'")).isEqualTo(1);
+        assertThat(give(Map.of("reason", "Once more, please"), boss).code()).isEqualTo("ALREADY_GIVEN");
+        // The old end passes: still the trial, with Pro; the week before the new one he is asked again
+        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(35)));
+        Map<String, Object> view = get("/shops/me/subscription", owner).body();
+        assertThat(view).containsEntry("state", "TRIAL");
+        assertThat(String.valueOf(view.get("plans"))).contains("plan=PRO");
+        assertThat(notices.runOnce()).isZero();
+        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(53)));
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDING' AND title = 'Your free trial ends on 9 Jan 2027'")).isEqualTo(1);
+    }
+
+    @Test
+    void withNewCustomersOnlyWithASecondReasonAndTheMessagesSayHowManyCame() {
+        approve();
+        UUID haircut = id(post("/salon/services", Map.of("name", "Haircut", "durationMinutes", 30, "pricePaise", 15000), owner));
+        UUID raju = barber("Raju", List.of(haircut));
+        UUID asha = person("9000000102");
+        visit(raju, asha, "COMPLETED", 3);
+        visit(raju, asha, "COMPLETED", 5);      // the same person again
+        visit(raju, helper, "COMPLETED", 4);    // works there
+        visit(raju, customer, "NO_SHOW", 4);    // never came
+        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(23)));
+        assertThat(freeDays().body()).containsEntry("newCustomers", 1);
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDING' AND body LIKE '1 person booked you on Clozest for the first "
+                + "time. Pick your plan and set up AutoPay%'")).isEqualTo(1);
+        visit(raju, customer, "COMPLETED", 6);
+        jdbc.update("UPDATE salon_subscriptions SET notice_level = 0, notice_for = NULL");
+        jdbc.update("UPDATE users SET language = 'hi' WHERE id = ?", owner);
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDING' AND body LIKE 'Clozest पर 2 लोगों ने % बुक किया। Clozest में%'"))
+                .as(String.valueOf(jdbc.queryForList("SELECT body FROM notification_jobs WHERE type = 'SUBSCRIPTION_ENDING'"))).isEqualTo(1);
+        Reply refused = give(Map.of("reason", "He asked for it"), boss);
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.code()).isEqualTo("HAS_NEW_CUSTOMERS");
+        assertThat(refused.text()).contains("\"newCustomers\":2");
+        assertThat(give(Map.of("reason", "He asked for it", "overrideReason", "x"), boss).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(count("salon_free_days")).isZero();
+        Reply given = give(Map.of("reason", "He asked for it", "overrideReason", "His shop was flooded for two weeks"), boss);
+        assertThat(given.status()).as(given.text()).isEqualTo(200);
+        assertThat(count("salon_free_days WHERE new_customers = 2 AND override_reason LIKE 'His shop%'")).isEqualTo(1);
+        assertThat(count("shop_events WHERE note LIKE '%Given all the same: His shop was flooded%'")).isEqualTo(1);
+    }
+
+    @Test
+    void anAutoPayApprovedForTheOldDayStopsFirstAndItsFirstPaymentNamesHowManyCame() {
+        approve();
+        String sub = autoPayOn();
+        UUID raju = barber("Raju", List.of(id(post("/salon/services", Map.of("name", "Haircut", "durationMinutes", 30, "pricePaise", 15000),
+                owner))));
+        visit(raju, customer, "COMPLETED", 3);
+        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(27)));
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_FIRST_CHARGE' AND body LIKE '1 person booked you on Clozest for the "
+                + "first time. Your free trial ends on 10 Dec 2026: Clozest Grow, ₹999,%'")).isEqualTo(1);
+        jdbc.update("DELETE FROM appointments");
+        assertThat(freeDays().body()).containsEntry("autoPay", true).containsEntry("blocked", null);
+        assertThat(give(Map.of("reason", "No new customer yet"), boss).code()).isEqualTo("AUTOPAY_ON");
+        assertThat(CANCELLED).isEmpty();
+        Reply given = give(Map.of("reason", "No new customer yet", "stopAutoPay", true), boss);
+        assertThat(given.status()).as(given.text()).isEqualTo(200);
+        assertThat(CANCELLED).containsExactly(sub);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "TRIAL");
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_FREE_DAYS' AND body LIKE 'Your free trial now ends on 9 Jan 2027. We "
+                + "stopped your AutoPay, so nothing is taken before then.%'")).isEqualTo(1);
+        // He sets it up again: charged on the new day
+        String again = (String) post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner).body().get("subscriptionId");
+        assertThat(again).isNotEqualTo(sub);
+        assertThat(RAZORPAY_BODIES.get(RAZORPAY_BODIES.size() - 1)).contains("" + Instant.parse("2027-01-09T04:30:00Z").getEpochSecond());
+    }
+
+    @Test
+    void aSalonHiddenForNotPayingIsFoundAgainAtOnceForThirtyFullDays() {
+        approve();
+        barber("Raju", List.of(id(post("/salon/services", Map.of("name", "Haircut", "durationMinutes", 30, "pricePaise", 15000), owner))));
+        Instant later = HIDDEN.plus(Duration.ofDays(10));
+        CLOCK.set(later);
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).isEmpty();
+        assertThat(freeDays().body()).containsEntry("until", later.plus(Duration.ofDays(30)).toString());
+        assertThat(give(Map.of("reason", "Trial ran out while nobody could book"), boss).status()).isEqualTo(200);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "TRIAL");
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).hasSize(1);
+    }
+
+    @Test
+    void notForOneThatPaidOrWhosePaymentIsDueNowOrThatClosed() {
+        approve();
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = 'sub_DUE', razorpay_status = 'AUTHENTICATED', "
+                + "subscription_made_at = ?", Timestamp.from(TUESDAY_10_00));
+        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(30)).plusSeconds(60));
+        assertThat(give(Map.of("reason", "No new customer yet", "stopAutoPay", true), boss).code()).isEqualTo("PAYMENT_ON_ITS_WAY");
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_status = 'ACTIVE', paid_until = trial_ends_at + interval '30 days'");
+        assertThat(give(Map.of("reason", "No new customer yet", "stopAutoPay", true), boss).code()).isEqualTo("ALREADY_PAID");
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = NULL, razorpay_status = NULL, paid_until = NULL");
+        jdbc.update("UPDATE shops SET status = 'CLOSED' WHERE id = ?", salon);
+        assertThat(give(Map.of("reason", "No new customer yet"), boss).code()).isEqualTo("SALON_CLOSED");
+        assertThat(count("salon_free_days")).isZero();
+    }
+
+    @Test
+    void twoSuperAdminsAtOnceGiveThemOnce() throws Exception {
+        approve();
+        java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Reply> tap = () -> give(Map.of("reason", "No new customer yet"), boss);
+            List<Reply> replies = new ArrayList<>();
+            for (java.util.concurrent.Future<Reply> f : two.invokeAll(List.of(tap, tap))) {
+                replies.add(f.get());
+            }
+            assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(200, 409);
+        } finally {
+            two.shutdownNow();
+        }
+        assertThat(freeDays().body()).containsEntry("trialEndsAt", "2027-01-09T04:30:00Z");
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_FREE_DAYS'")).isEqualTo(1);
+    }
+
+    static final String FREE_DAYS = "/admin/shops/";
+
+    private Reply freeDays() {
+        return get(FREE_DAYS + salon + "/subscription/free-days", boss);
+    }
+
+    private Reply give(Map<String, Object> body, UUID who) {
+        return post(FREE_DAYS + salon + "/subscription/free-days", body, who);
+    }
+
+    /** An online booking of this person, so many days after the approval. */
+    private void visit(UUID barber, UUID who, String status, int day) {
+        Instant at = TUESDAY_10_00.plus(Duration.ofDays(day)).plus(Duration.ofMinutes(count("appointments") * 40));
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, starts_at, ends_at, status, "
+                + "created_by, created_at, updated_at) VALUES (?, ?, ?, 'BOOKING', ?, ?, '1234', ?, ?, ?, ?, now(), now())", UUID.randomUUID(),
+                salon, barber, who, "SB" + count("appointments") + day, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))),
+                status, who);
+    }
+
     // ---------- never two subscriptions, never hidden while "AutoPay on" ----------
 
     @Test

@@ -2716,3 +2716,21 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 70.12 | The caller also books in the app | Two bookings: we don't join a number said on the phone with an account | read | INCONVENIENCE (known) |
 | 70.13 | The salon is hidden, paused or has no public number | Works: it is the salon's own book | read | OK-untested |
 | 70.14 | Today's partner app | Shows it as a walk-in kept for later; can start, give away and cancel it | read | OK-untested |
+
+## 71. 30 more free days, and what Clozest brought (27 Dec 2026; V331)
+
+`SIT` = `SubscriptionIntegrationTest`, `PNT` = `PanelNoticeTextsTest`. README: "30 more free days".
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 71.1 | A salon without a new customer, in its trial | The trial ends 30 days later, with Pro; the owner is told; the messages before the end come for the new day | SIT `thirtyMoreFreeDays…` | OK-tested |
+| 71.2 | A second time; two super admins at once | 409 `ALREADY_GIVEN`; one of the two | SIT `thirtyMore…`, `twoSuperAdmins…` | OK-tested |
+| 71.3 | Clozest brought new customers | Refused with the number, until a second reason is given | SIT `withNewCustomers…` | OK-tested |
+| 71.4 | AutoPay is approved for the old day | Refused until it is confirmed that it stops; then it is cancelled at Razorpay, he is told, and sets it up again for the new day | SIT `anAutoPayApproved…` | OK-tested |
+| 71.5 | A payment screen for the old day is open on his phone | It is cancelled: he opens it again | SIT `thirtyMore…` | OK-tested |
+| 71.6 | The trial is over and the salon hidden | 30 full days from now, found again at once | SIT `aSalonHidden…` | OK-tested |
+| 71.7 | It paid; its first payment is due today; it is closed; not approved yet | Refused, each with its reason | SIT `notForOneThatPaid…`, `thirtyMore…` | OK-tested |
+| 71.8 | Support or a field agent | 403 `SUPER_ADMIN_ONLY` | SIT `thirtyMore…` | OK-tested |
+| 71.9 | The message before the trial ends: 0, 1 or more people booked for the first time | Nothing; "1 person…"; "{n} people…", in his language | SIT `withNewCustomers…`, `anAutoPay…`, PNT | OK-tested |
+| 71.10 | Loyalty had ended with the trial, and the days are given then | It is on again, as after a return to Pro | read (22, 68) | OK-untested |
+| 71.11 | Razorpay charges on the old day although the cancel was asked | Refunded, as for every stopped AutoPay | SIT `aChargeMadeAfterTheAutoPayStop…` | OK-tested |

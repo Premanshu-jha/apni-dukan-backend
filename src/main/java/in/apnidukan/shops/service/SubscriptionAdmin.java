@@ -110,7 +110,7 @@ public class SubscriptionAdmin {
      */
     public SubscriptionService.View stopAutoPay(UUID adminId, UUID shopId, String reason) {
         assignments.requireSuperAdmin(adminId);
-        String why = reason(reason);
+        String why = reason("reason", reason);
         transactions.executeWithoutResult(s -> {
             if (subscriptions.forAdmin(shopId).state().equals("NONE")) {
                 throw new ApiException(HttpStatus.CONFLICT, "SUBSCRIPTION_NOT_STARTED",
@@ -404,11 +404,12 @@ public class SubscriptionAdmin {
         return new ApiException(HttpStatus.CONFLICT, "NOT_FAILING", "This refund isn't one still to make.");
     }
 
-    private static String reason(String reason) {
+    /** 3 to 300 characters: 400 VALIDATION_FAILED naming the {@code field} otherwise. */
+    static String reason(String field, String reason) {
         String why = reason == null ? "" : reason.strip();
         if (why.length() < 3 || why.length() > 300) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
-                    java.util.Map.of("reason", "3 to 300 characters"));
+                    java.util.Map.of(field, "3 to 300 characters"));
         }
         return why;
     }

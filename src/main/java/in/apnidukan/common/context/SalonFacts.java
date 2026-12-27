@@ -15,6 +15,12 @@ public interface SalonFacts {
     /** What the field team checks on a visit: the salon's services, its week and its ratings so far. */
     Profile profile(UUID shopId);
 
+    /**
+     * How many people booked this salon through Clozest for the first time and came, ever: the number on the owner's Dashboard. Those who
+     * work there and deleted accounts aren't counted.
+     */
+    int firstOnlineCustomers(UUID shopId);
+
     record Size(int barbers, int services) {
     }
 

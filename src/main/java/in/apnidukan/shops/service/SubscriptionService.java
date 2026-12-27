@@ -1516,7 +1516,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /** The row's subscription may still charge at Razorpay (so it must be cancelled before another is made). */
-    private static boolean live(Row r) {
+    static boolean live(Row r) {
         return r.subscriptionId() != null && !OVER.contains(r.razorpayStatus());
     }
 
@@ -1539,6 +1539,21 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /** To the salon's owner, in English here and as {@code text} for an owner who reads another language. */
+    /**
+     * The free trial ends at {@code until} (FreeDays, the row held): an AutoPay approved for the old end is stopped, as when the salon
+     * closes, and a payment screen opened for it is no longer good. The messages before the end start again for the new one.
+     */
+    void extendTrial(Row row, Instant until, Instant now) {
+        if (live(row)) {
+            if ("CREATED".equals(row.razorpayStatus())) {
+                cancelAfterCommit(row.subscriptionId(), row.shopId(), now);   // setTrialEnd drops it
+            } else {
+                stopAutoPay(row.shopId());
+            }
+        }
+        store.setTrialEnd(row, until, now);
+    }
+
     /**
      * Deepak's 4: a super admin stopped the salon's AutoPay (SubscriptionAdmin.stopAutoPay, in its transaction): the
      * owners are told in the app who stopped it, that nothing more is charged, and until when the salon stays on.
@@ -1586,7 +1601,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return member;
     }
 
-    private static ApiException notStarted() {
+    static ApiException notStarted() {
         return new ApiException(HttpStatus.CONFLICT, "SUBSCRIPTION_NOT_STARTED",
                 "Your salon's free trial starts when our team approves it. Nothing to pay until then.");
     }

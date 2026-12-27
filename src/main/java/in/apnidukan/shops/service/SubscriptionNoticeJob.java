@@ -1,11 +1,13 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.common.context.SalonFacts;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.notify.IndianRupees;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.shops.domain.Plan;
 import in.apnidukan.shops.repo.SubscriptionStore;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,6 +29,7 @@ import java.util.Map;
  *   <li>at the end: "ended: pay within 3 days to stay visible";</li>
  *   <li>3 days later: "your salon is hidden from customers until you pay".</li>
  * </ol>
+ * The first one of a trial begins with how many people booked the salon for the first time ({@link #came}), and so does AutoPay's.
  * Each names the salon's plan and its price, except for a trial salon that hasn't picked a plan: "pick your plan",
  * with no plan or price (the _PICK texts), at every level.
  * A salon that passed several steps between two rounds gets only the latest. Every hour between 9:00 and 21:00 India
@@ -52,10 +55,13 @@ public class SubscriptionNoticeJob {
     private final Clock clock;
     private final boolean enabled;
     private final SubscriptionAdmin admin;
+    private final SalonFacts salons;
 
     public SubscriptionNoticeJob(SubscriptionStore store, SubscriptionService subscriptions, JobLeases leases,
                                  PlatformTransactionManager transactions, Clock clock,
-                                 @Value("${app.jobs.enabled:true}") boolean enabled, SubscriptionAdmin admin) {
+                                 @Value("${app.jobs.enabled:true}") boolean enabled, SubscriptionAdmin admin,
+                                 @Lazy SalonFacts salons) {
+        this.salons = salons;
         this.admin = admin;
         this.store = store;
         this.subscriptions = subscriptions;
@@ -94,13 +100,15 @@ public class SubscriptionNoticeJob {
                     Plan plan = subscriptions.messagePlan(r);
                     String shown = IndianRupees.format(subscriptions.priceFor(r));
                     String label = PlanChanges.label(plan);
+                    Came came = trial ? came(r.shopId()) : Came.NOBODY;
                     subscriptions.tell(r.shopId(), "SUBSCRIPTION_FIRST_CHARGE", "AutoPay's first payment is on " + day,
-                            "Your " + (trial ? "free trial" : "paid month") + " ends on " + day + ": " + label
+                            came.english() + "Your " + (trial ? "free trial" : "paid month") + " ends on " + day + ": " + label
                                     + ", ₹" + shown + ", is taken by AutoPay then. To stop it, open Subscription in "
                                     + "the app.", now,
-                            Text.of(trial ? "SUBSCRIPTION_FIRST_CHARGE" : "SUBSCRIPTION_FIRST_CHARGE_PAID",
-                                    Map.of("day", SubscriptionService.dayValue(r.accessUntil()), "plan", label,
-                                            "price", shown)));
+                            trial ? Text.of("SUBSCRIPTION_FIRST_CHARGE", Map.of("came", came.value(), "day",
+                                    SubscriptionService.dayValue(r.accessUntil()), "plan", label, "price", shown))
+                                    : Text.of("SUBSCRIPTION_FIRST_CHARGE_PAID", Map.of("day",
+                                    SubscriptionService.dayValue(r.accessUntil()), "plan", label, "price", shown)));
                     return true;
                 });
                 if (Boolean.TRUE.equals(told)) {
@@ -109,6 +117,19 @@ public class SubscriptionNoticeJob {
             }
         } while (due.size() == BATCH && sent > before);
         return sent;
+    }
+
+    /** What Clozest brought the salon so far, at the head of the messages before the trial ends. */
+    private record Came(String english, Object value) {
+        static final Came NOBODY = new Came("", "");
+    }
+
+    /** Nothing at 0: our team calls such a salon. */
+    private Came came(java.util.UUID shopId) {
+        int people = salons.firstOnlineCustomers(shopId);
+        return people == 0 ? Came.NOBODY : people == 1
+                ? new Came("1 person booked you on Clozest for the first time. ", Text.of("sub.cameOne"))
+                : new Came(people + " people booked you on Clozest for the first time. ", Text.of("sub.cameMany", Map.of("people", people)));
     }
 
     /** One round; returns how many messages it queued. Called by tests too. */
@@ -155,18 +176,20 @@ public class SubscriptionNoticeJob {
                             PlanChanges.label(plan)));
                     switch (level) {
                         case 1 -> {
+                            Came came = trial ? came(r.shopId()) : Came.NOBODY;
                             if (noPlanPicked) {
                                 subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING", "Your " + what + " ends on " + day,
-                                        "Pick your plan and set up AutoPay in Clozest so customers can keep booking "
+                                        came.english() + "Pick your plan and set up AutoPay in Clozest so customers can keep booking "
                                                 + "you. Your first payment is on " + day + ", or on the day you set "
                                                 + "up AutoPay if that's later.", now,
-                                        Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("what", whatText, "day", dayValue)));
+                                        Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("came", came.value(), "what", whatText,
+                                                "day", dayValue)));
                             } else {
                                 subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING", "Your " + what + " ends on " + day,
-                                        "Set up AutoPay (" + price + ") in Clozest so customers can keep booking you. "
+                                        came.english() + "Set up AutoPay (" + price + ") in Clozest so customers can keep booking you. "
                                                 + "Your first payment is on " + day + ", or on the day you set up "
                                                 + "AutoPay if that's later.", now,
-                                        Text.of("SUBSCRIPTION_ENDING", Map.of("what", whatText, "day", dayValue,
+                                        Text.of("SUBSCRIPTION_ENDING", Map.of("came", came.value(), "what", whatText, "day", dayValue,
                                                 "price", priceText)));
                             }
                         }

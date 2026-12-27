@@ -1,6 +1,7 @@
 package in.apnidukan.shops.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.shops.service.FreeDays;
 import in.apnidukan.shops.service.SubscriptionAdmin;
 import in.apnidukan.shops.service.SubscriptionService;
 import org.springframework.http.HttpStatus;
@@ -30,9 +31,11 @@ public class SubscriptionAdminController {
     }
 
     private final SubscriptionAdmin admin;
+    private final FreeDays freeDays;
     private final CurrentUserProvider currentUser;
 
-    public SubscriptionAdminController(SubscriptionAdmin admin, CurrentUserProvider currentUser) {
+    public SubscriptionAdminController(SubscriptionAdmin admin, FreeDays freeDays, CurrentUserProvider currentUser) {
+        this.freeDays = freeDays;
         this.admin = admin;
         this.currentUser = currentUser;
     }
@@ -47,6 +50,22 @@ public class SubscriptionAdminController {
     @PostMapping("/api/v1/admin/shops/{id}/subscription/check-payment")
     public SubscriptionService.PaymentCheck checkPayment(@PathVariable UUID id) {
         return admin.checkPayment(me(), id);
+    }
+
+    /** @param overrideReason needed when Clozest brought the salon new customers; @param stopAutoPay needed when it is approved */
+    public record GiveFreeDays(String reason, String overrideReason, Boolean stopAutoPay) {
+    }
+
+    /** Whether the salon may get 30 more free days, and what Clozest brought it so far. 409 SUBSCRIPTION_NOT_STARTED. */
+    @GetMapping("/api/v1/admin/shops/{id}/subscription/free-days")
+    public FreeDays.View freeDays(@PathVariable UUID id) {
+        return freeDays.look(me(), id);
+    }
+
+    /** Once a salon; see FreeDays.give for what is refused. */
+    @PostMapping("/api/v1/admin/shops/{id}/subscription/free-days")
+    public FreeDays.View giveFreeDays(@PathVariable UUID id, @RequestBody GiveFreeDays body) {
+        return freeDays.give(me(), id, body.reason(), body.overrideReason(), Boolean.TRUE.equals(body.stopAutoPay()));
     }
 
     @GetMapping("/api/v1/admin/subscriptions/refunds/failing")
