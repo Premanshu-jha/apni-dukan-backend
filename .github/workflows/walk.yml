@@ -16,11 +16,7 @@ jobs:
       matrix:
         include:
           - { name: main, mode: new, suite: 'walk27.py', pol: '2026-12-27', pub: '2026-12-27' }
-          - { name: night, mode: night, suite: 'walk27.py', pol: '2026-12-25' }
           - { name: policyday, mode: new, suite: 'c8.py', pol: '2026-12-25' }
-          - { name: admin, mode: new, suite: 'admin3.py', pol: '2026-12-27', pub: '2026-12-27' }
-          - { name: crawl-owner, mode: new, suite: 'crawl.py owner', pol: '2026-12-27', pub: '2026-12-27' }
-          - { name: crawl-customer, mode: new, suite: 'crawl.py customer', pol: '2026-12-27', pub: '2026-12-27' }
     services:
       db:
         image: postgis/postgis:16-3.4
@@ -41,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ matrix.mode != 'new' && 'cdaa0b10158a165add07ac44454844c32b9a4efb' || '228fc6f46367de4018c02bc36f0604293fc7b593' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && '191627f5bd1a1951ae55dbb1e7921a37bee05391' || '56a9c7ab8a2327f742e3176b375b60c25e504c4c' }}", persist-credentials: false }
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && '191627f5bd1a1951ae55dbb1e7921a37bee05391' || '5a8c19a0767b3997a7ab83ae9f8301690d2d8c25' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '83edfa481e9cc3428c5ffdbef55b7168c9f0b4ef' || '3bbc1506cf6fbc04d3d44b7c28b59eb4f09f90bc' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -16,5 +16,5 @@ with sync_playwright() as p:
         c.go('/'); c.settle(1500); c.shot('customer-agree', full=True); emit('NOTE', customer_agree=c.text()[:1200], url=c.page.url); assert 'Agree and continue' in c.text(); [x.check() for x in c.page.get_by_role('checkbox').all()]; c.tap('Agree and continue'); c.settle(1500); c.shot('customer-after', full=True); c.go('/'); c.settle(900); assert 'Agree and continue' not in c.text()
         r = cu('GET', f"/salons/{G['id']}"); emit('NOTE', shown=r.get('publicPhone')); assert r.get('publicPhone') == '9000000011'; k = api_book(cu, world, 'glow', ['Haircut'], 1, 5); emit('NOTE', booked=k['status'])
     with step('an owner who has not agreed yet: his number is not shown, his salon still takes bookings', c):
-        r = cu('GET', f"/salons/{world['corner']['id']}"); emit('NOTE', corner=r.get('publicPhone')); assert not r.get('publicPhone'); k = api_book(cu, world, 'corner', ['Haircut'], 1, 5); emit('NOTE', booked=k['status'])
+        r = cu('GET', f"/salons/{world['corner']['id']}"); emit('NOTE', corner=r.get('publicPhone')); assert not r.get('publicPhone'); k = api_book(cu, world, 'corner', ['Haircut'], 2, 5); emit('NOTE', booked=k['status'])
     summary(); b.close()
