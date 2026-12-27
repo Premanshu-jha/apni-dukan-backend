@@ -1491,7 +1491,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
     /** See SalonPlanSource. */
     @Transactional(readOnly = true)
     public Optional<Instant> hiddenUnlessPaid(UUID shopId) {
-        return store.find(shopId).filter(PlanRules::inTrial).map(Row::bookableUntil);
+        // Without payments set up nothing is ever hidden, and nobody could pay
+        return paymentsReady() ? store.find(shopId).filter(PlanRules::inTrial).map(Row::bookableUntil) : Optional.empty();
     }
 
     /** The plans in effect of several salons, in one read (those without a subscription row are left out). */

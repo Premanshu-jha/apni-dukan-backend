@@ -25,7 +25,7 @@ public interface SalonPlanSource {
 
     /**
      * For a salon whose free trial no paid month has followed (an AutoPay approved, or its first charge on its way, isn't one): when
-     * customers stop finding it unless it pays. Empty for any other.
+     * customers stop finding it unless it pays. Empty for any other, and while no payments are set up (nothing is hidden then).
      */
     default Optional<java.time.Instant> hiddenUnlessPaid(UUID shopId) {
         return Optional.empty();

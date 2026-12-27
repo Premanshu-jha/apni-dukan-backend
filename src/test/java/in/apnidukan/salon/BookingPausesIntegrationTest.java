@@ -46,7 +46,9 @@ class BookingPausesIntegrationTest extends SalonPageTestBase {
         assertThat(refused.status()).isEqualTo(403);
         assertThat(refused.code()).isEqualTo("BOOKING_BLOCKED");
         assertThat(refused.details()).isEqualTo(Map.of("until", UNTIL.toString()));
-        Object seen = ok(post("/admin/salon/strikes/lookup", map("phone", number), support));
+        UUID boss = person();
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
+        Object seen = ok(post("/admin/salon/strikes/lookup", map("phone", number), boss));
         assertThat(field(seen, "blockedUntil")).isEqualTo(UNTIL.toString());
         assertThat(field(seen, "numberPaused")).isEqualTo(true);
         assertThat((List<?>) field(seen, "strikes")).isEmpty();

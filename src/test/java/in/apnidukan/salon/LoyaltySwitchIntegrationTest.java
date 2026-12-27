@@ -88,6 +88,14 @@ class LoyaltySwitchIntegrationTest {
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
         TestContainers.register(registry);
+        // Payments set up: only then is an unpaid salon hidden. Nothing here asks Razorpay
+        registry.add("app.razorpay.key-id", () -> "rzp_test_abc");
+        registry.add("app.razorpay.key-secret", () -> "not-a-real-secret");
+        registry.add("app.razorpay.plan-id-start", () -> "plan_s");
+        registry.add("app.razorpay.plan-id-grow", () -> "plan_g");
+        registry.add("app.razorpay.plan-id-pro", () -> "plan_p");
+        registry.add("app.razorpay.webhook-secret", () -> "not-a-real-secret-either");
+        registry.add("app.razorpay.endpoint", () -> "http://127.0.0.1:1");
     }
 
     @Autowired Environment environment;

@@ -1788,7 +1788,7 @@ class SubscriptionIntegrationTest {
                 .containsEntry("until", "2027-01-09T04:30:00Z").containsEntry("autoPay", false).containsEntry("blocked", null)
                 .containsEntry("given", null);
         UUID agent = person("9000000010");
-        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", agent);
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE id = ?", agent);
         assertThat(give(Map.of("reason", "No new customer yet"), agent).code()).isEqualTo("SUPER_ADMIN_ONLY");
         assertThat(get(FREE_DAYS + salon + "/subscription/free-days", agent).code()).isEqualTo("SUPER_ADMIN_ONLY");
         assertThat(give(Map.of("reason", "no"), boss).code()).isEqualTo("VALIDATION_FAILED");
