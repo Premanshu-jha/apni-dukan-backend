@@ -2625,7 +2625,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 67.9 | "Show my number" of before | Told | SNS `showMyNumber…` | OK-tested |
 | 67.10 | A helper, a barber, a customer changes his number | Nobody is told, `customersSeePhone` false | SNS `staffAndCustomers…` | OK-tested |
 | 67.11 | The salon isn't approved yet | Told as well: its page will show the new one | read | OK-untested |
-| 67.12 | "Account moved" on the phones of before | As before, without the line: it is a push only, in no app's list | SNS `heChangesItHimself` | OK-tested |
+| 67.12 | "Account moved" on the phones of before | As before, without the line; since 74 also in both apps' lists | SNS `heChangesItHimself` | OK-tested |
 | 67.13 | After "lost phone" he only has the customer app | The salon app's list has it when he opens it; the customer app says it from `customersSeePhone` once it is built, and the email does | read | GAP until the app has it |
 | 67.14 | A sign-in or a refresh | `customersSeePhone` null: not looked up, six round trips as before. The app asks `GET /auth/me` when "Change number" opens | SNS `heChangesItHimself`, SSI `aRefreshIsSixRoundTrips` | OK-tested |
 | 67.15 | The database fails right after the change is saved | What customers see was found inside the save and isn't read again: no error from it, and the app still says it | ACT `whatCustomersSee…` | OK-tested |
@@ -2708,6 +2708,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 69.21 | Our team told the salon before it began, and she doesn't come | Counts, as any | BAI `cancelledLate…` | OK-tested |
 | 69.22 | "Called" is ticked though nobody answered | It counts again: the page has to say that "Called" is only for a salon that answered | read | INCONVENIENCE (known) |
 | 69.23 | One of our team opens many customers' numbers in a day | From the 11th within 24 hours the super admins get an email with the name and the count, once; the 61st is refused (429), also when the hour's 30 aren't used up; another person still can | BAI `whoLooksAtManyNumbers…` | OK-tested |
+| 69.23b | ...and the 11th look isn't saved (the customer deletes the account at that moment) | The next one that is saved sends the email, once in those 24 hours | BAI `theSuperAdminsAreToldByTheFirstLook…` | OK-tested |
 | 69.24 | The customer moves the booking while somebody of the salon has the old day on the screen | The new time is watched on, and our team is told if it reaches nobody | BAI `aMoveWhileSomebody…` | OK-tested |
 
 ## 70. Booked by phone (27 Dec 2026; V328 to V330)
@@ -2760,6 +2761,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 71.20 | Its message arrives while Razorpay is asked | Taken at once, and the days are refused: "paid already" | SIT `aPaymentToldWhileRazorpayIsAsked…` | OK-tested |
 | 71.21 | Two super admins at that moment; or the owner opens and stops a payment | Given once, the second one reads "had them"; 409 `TRY_AGAIN` | SIT `twoClicksWhileRazorpay…` | OK-tested |
 | 71.22 | A subscription made with the test keys | 409 `NOT_AT_RAZORPAY` with its id, never "try again in a minute"; given once somebody searched for exactly that one; what Razorpay knows of the others still counts | SIT `aSubscriptionRazorpayDoesntKnow…`, `theWordOfWhoSearched…` | OK-tested |
+| 71.22b | His own subscription and 20 stopped ones, all made with the test keys | All 21 can be sent back as searched for; 22 are refused | SIT `theSalonsOwnAndTwentyStopped…` | OK-tested |
 | 71.23 | 0 new customers: nobody booked, nobody tapped Start, or the salon cancelled | The answer and the timeline say which; it refuses nothing | SIT `whenNobodyIsCounted…` | OK-tested |
 | 71.24 | AutoPay is stopped a day after the trial's end; when the salon is hidden | "until" the last day customers find it; no day, "is hidden" | SIT `theDayToldAfterAStop…` | OK-tested |
 
@@ -2802,3 +2804,21 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 73.14 | She wrote her area below the place, above the sentence, without a place, or in a later message | Once told all of it goes, also from the title and our emails; the app's sentence stays, or "-" where all was her own. A picture she sent goes within the hour | SCI `onceToldOnlyTheApps…`, `TellMeWordsTest` | OK-tested |
 | 73.15 | The app's sentence is changed and the server doesn't know the new one | It counts as her own words: "-". Nothing of hers stays | `TellMeWordsTest` | OK-tested |
 | 73.16 | Thousands wait for a salon | They are no work: not read for the team's notifications, not counted when a new ticket is given to somebody | SCI `whatWaitsOnlyForASalon…` | OK-tested |
+
+## 74. Every message is in the app's Messages list (27 Dec 2026; V335)
+
+`AUT` = `AudienceTest`, `RLT` = `ReadersLanguageTest`, `CFI` = `CantFindIntegrationTest`, `SIT` = `SubscriptionIntegrationTest`, `MUT` = `MigrationUpgradeIntegrationTest`.
+README: "In-app message list".
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 74.1 | An owner with notifications off: the trial ends, free days are given | Both in the salon app's list, newest first, counted by the bell; "Mark all read" clears them | SIT `theOwnerFindsEveryMessage…` | OK-tested |
+| 74.2 | His helper and his barber open their lists | Nothing about money: it was never written for them | SIT `theOwnerFindsEveryMessage…` | OK-tested |
+| 74.3 | A customer who couldn't find the salon: nobody answered yet, then an answer, later her miss is taken away | All three in the customer app's list, none in the salon app's | CFI `ourTeamSees…` | OK-tested |
+| 74.4 | The account moved to a new number; an email was added | In both apps' lists; read in one is read in the other | `AuthIntegrationTest` `signedInThePhone…`, AUT | OK-tested |
+| 74.5 | The day of the release: months of old messages about money | In their place by date, as read; the bell's number doesn't move. One waiting for its time comes unread | MUT `messagesTheListsDidntShow…` | OK-tested |
+| 74.6 | Somebody writes a new message with a first word nobody knows | The tests fail until it has a place | AUT `everyMessageTheCodeWrites…`, RLT `aTypeInNoAppsList…` | OK-tested |
+| 74.7 | A kirana's order (switched off today) | The customer's messages (`CUSTOMERKIRANA_…`) in the customer app, the shop's (`KIRANA_…`) in the salon app | `KiranaOrdersIntegrationTest` `theCustomerCorrects…`, AUT | OK-tested |
+| 74.8 | Today's apps get a type they have no picture for | A plain picture, the title and text as sent; a tap opens its page, else marks it read (salon app: Today, saying what it was about) | read in both apps | OK-untested |
+| 74.9 | He handed the salon over and works elsewhere as a barber | He keeps the money messages he got as its owner; the new owner has none of them | read | OK-untested |
+| 74.10 | The account is deleted | All its messages are emptied and in no list, whatever their type | as before (no type is asked) | OK-tested |

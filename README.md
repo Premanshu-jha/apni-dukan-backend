@@ -2289,8 +2289,8 @@ app and as a push, opening `/terms`.
      +91 63016 47629.", in all six languages, Lakshmi) as one row for exactly the devices the account had before the
      move, those pushed off or signed out in the last 30 days included (Nikhil's F1/F2; see "New devices, and those
      pushed off"), sent by the send job with its retries, so it never goes only to the new phone. The row is the
-     account's bell message too, but after the move the account is the new number's; **no app lists it** (`Audience` has no
-     `ACCOUNT`), so an owner whose salon shows this number gets `SALON_NUMBER_CHANGED` besides ("The number customers can call").
+     account's bell message too, but after the move the account is the new number's; both apps' lists
+     show it (since V335), and an owner whose salon shows this number gets `SALON_NUMBER_CHANGED` besides ("The number customers can call").
      `MSG91_SUPPORT_CODE_TEMPLATE_ID`: the template of the code that confirms a request to Clozest support ("{#var#}
      is your code to confirm your request to Clozest support. Give it only to Clozest support on +91 63016 47629.
      -Clozest", variable `##OTP##`). Unset: support's "send code" is refused (503 `SUPPORT_CODE_SMS_OFF`), never sent
@@ -5872,8 +5872,24 @@ Rows are deleted a day after their booking's start (the automatic-end round, eve
 
 **In-app message list:** every message is also kept for the app's own list (its PUSH row in `notification_jobs`,
 `read_at` = opened), so people who blocked notifications or missed one can read it in the app. Kept 90 days (the
-message cleanup; the SMS rows, never listed, 7 days). Each app sees only its own messages: `app=customer` (default) the `BOOKING_*` ones, `app=partner`
-the `SALON_*` and `SHOP_*` ones. A message not due yet, or cancelled before it was due (a reminder for a booking
+message cleanup; the SMS rows, never listed, 7 days). Each app sees only its own messages, by the first word of the type (`Audience`):
+
+| First word | Written for | In the list of |
+| --- | --- | --- |
+| `BOOKING`, `CANT` (`CANT_FIND_…`), `STRIKE`, `CUSTOMERHELP` | the customer | `app=customer` (default) |
+| `SALON` | the owner, helpers and the barber it is about | `app=partner` |
+| `SHOP`, `PARTNERHELP` | the owner, or whoever was invited or wrote | `app=partner` |
+| `SUBSCRIPTION`, `PLAN` | **the owner only** (`SubscriptionStore.owners`), never a helper or barber | `app=partner` |
+| `ACCOUNT`, `EMAIL` (`ACCOUNT_MOVED`, `EMAIL_ADDED`) | the person | both |
+| `CUSTOMERKIRANA` / `KIRANA` | a kirana order's customer / the shop (its owner, for some also helpers); none are written while kirana is off | `app=customer` / `app=partner` |
+| `TEAM`, `FIELD` | our own team, who read them on the admin website | none, on purpose |
+
+**A new type** whose first word isn't in the table fails the tests: `AudienceTest` reads the code and `notices/en.properties`, and `NotificationService`
+refuses to queue it while `strict-texts` is on (tests only). Until 27 Dec 2026 `SUBSCRIPTION`, `PLAN`, `CANT`, `STRIKE`, `ACCOUNT` and `EMAIL` were in no
+list. Those sent before that release appear in their place by date, **as read** (V335): they add nothing to the bell. A phone that keeps the list's `ETag` may show
+them up to 15 minutes later. Someone who hands a salon over keeps the money messages he got as its owner, as he keeps the `SHOP_*` ones.
+
+A message not due yet, or cancelled before it was due (a reminder for a booking
 that was moved), isn't listed; one cancelled after it was due stays (it may already have been read). A reminder
 whose text is rewritten (the salon moved) is unread again. Messages that name a customer to the salon carry
 `about_user_id`, so deleting that customer's account blanks them too.
@@ -6684,7 +6700,7 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 `salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
 a customer: it stays hidden), and removing it there takes it from our team's list.
 
-**V325 to V334: the next round (27 Dec 2026).** Each only adds, so an older server works with any part of them. The server runs them itself at its start (GitHub's "Migrate" does nothing
+**V325 to V335: the next round (27 Dec 2026).** Each only adds, so an older server works with any part of them. The server runs them itself at its start (GitHub's "Migrate" does nothing
 until its secrets are set). Every one that takes a lock gives up after 3 seconds and leaves nothing: deploy again. Timed by Siddharth on 5,000 salons and 630,000 appointments.
 **The new server doesn't start:** "lock timeout" or "deadlock detected": deploy again. "Detected failed migration" (V326, V330 or V334 was cut off while it built an index), in Neon's SQL editor:
 `DELETE FROM flyway_schema_history WHERE success = false;`, then deploy again: the file drops the half-built index and builds it anew. The old server serves meanwhile.
@@ -6699,6 +6715,8 @@ until its secrets are set). Every one that takes a lock gives up after 3 seconds
 - **V331** (30 more free days): a new table, and the check of `payment_attention` (a few rows) anew with `PAID_FOR_FREE_DAYS`.
 - **V332** (a paused number): a new, empty table.
 - **V333, V334** ("Tell me when one opens"): a column with a constant default on `tickets`, no rewrite; V334 builds its index CONCURRENTLY.
+- **V335** (the apps' lists show every message): no new column. One `UPDATE` marks the messages of the six words that were in no list as read, reading `notification_jobs`
+  once; it waits at most 3 seconds for a row that is being sent. Rolled back, an older server doesn't list them again; nothing else changes.
 
 **Going live, this round:**
 
@@ -6707,7 +6725,7 @@ until its secrets are set). Every one that takes a lock gives up after 3 seconds
 | G1 | Before | A Neon branch from `dev`, and write down today's deployment: the way back. The branch is only for damaged data | |
 | G2 | Before | One copy of the server. Every SQL window on Neon closed | |
 | G3 | Before | `PRIVACY_VAULT_KEY` stays as it is (a new one ends the pauses kept on numbers) | |
-| G4 | Merge | GitHub's "Migrate" does nothing; the server does it at its start | Neon: newest version 334, none failed; health `UP` |
+| G4 | Merge | GitHub's "Migrate" does nothing; the server does it at its start | Neon: newest version 335, none failed; health `UP` |
 | G5 | If it doesn't start | See above | |
 | G6 | Once the old server is gone, also after going forward again | V325's own `UPDATE loyalty_settings SET pro_until …` once more: an old server that noted the end of Pro meanwhile wrote the clock time, and that reward would end during its "last day". Safe to repeat | `UPDATE` and a number |
 | G7 | After | `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;`, and a test booking at the review salon, looked at on its day | No row. The booking has no line left in `booking_alerts` |
