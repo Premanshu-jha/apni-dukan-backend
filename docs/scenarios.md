@@ -2607,3 +2607,23 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 66.23 | Priya's leave request waits when her profile becomes Kavitha's; or she asks that very moment | `CLOSED`, no message; a yes from an old screen is 409 `WRONG_STATUS`; Kavitha sees none of hers | BWIT `aWaitingRequestOfTheOneBefore…`, `askingAtTheMoment…` | OK-tested |
 | 66.24 | Somebody is removed while a leave request waits | It stays in Staff week under the old name: a yes is 404 `STAFF_NOT_FOUND`, no works, else it lapses | read | INCONVENIENCE |
 | 66.25 | Priya left by herself, or her sign-in was taken away, while her leave request waits; then the profile gets another name, which nothing asks about | `CLOSED`, no message; Kavitha can ask for her own days. Also when only Priya's spelling was corrected: she can't open the salon any more. Only capitals: it stays | BWIT `aWaitingRequestOfSomebody…` | OK-tested |
+
+## 67. The number customers see changes with the sign-in number (Pooja's P5, 27 Dec 2026)
+
+`SNS` = `SignInNumberSeenIntegrationTest`. "Told": `SALON_NUMBER_CHANGED` once, in the salon app's list and by push, and the line in the email.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 67.1 | The salon shows the number he signs in with; he changes it, in either app | `customersSeePhone` true before the codes; customers see the new one; told | SNS `heChangesItHimself` | OK-tested |
+| 67.2 | "Lost phone" | Told; `customersSeePhone` true in the answer. Before the codes nothing is said: whoever asks isn't signed in | SNS `hisPhoneIsLost` | OK-tested |
+| 67.3 | "Lost phone" with the number it has already | Not told again | SNS `hisPhoneIsLost` | OK-tested |
+| 67.4 | One of our team owns a salon; a super admin changes the number on the Team page | Told. Only a name: not | SNS `ourTeamPage…` | OK-tested |
+| 67.5 | Two taps at once, or again after a lost answer | One change, told once | SNS `askedTwice…` | OK-tested |
+| 67.6 | A wrong code | Nothing changed, not told | SNS `aChangeThatIsRefused…` | OK-tested |
+| 67.7 | He reads Hindi | The message in Hindi, with the app's own names; the email is English, as before | SNS `inHisLanguage` | OK-tested |
+| 67.8 | Another number, also one that then becomes his sign-in number; no answer yet; no yes to the policy | Not told, `customersSeePhone` false | SNS `whoShowsAnother…`, `withoutHisYes…` | OK-tested |
+| 67.9 | "Show my number" of before | Told | SNS `showMyNumber…` | OK-tested |
+| 67.10 | A helper, a barber, a customer changes his number | Nobody is told, `customersSeePhone` false | SNS `staffAndCustomers…` | OK-tested |
+| 67.11 | The salon isn't approved yet | Told as well: its page will show the new one | read | OK-untested |
+| 67.12 | "Account moved" on the phones of before | As before, without the line: it is a push only, in no app's list | SNS `heChangesItHimself` | OK-tested |
+| 67.13 | After "lost phone" he only has the customer app | The salon app's list has it when he opens it; the customer app says it from `customersSeePhone` once it is built, and the email does | read | GAP until the app has it |
