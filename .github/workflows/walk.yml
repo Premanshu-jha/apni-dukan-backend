@@ -15,11 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # - { name: main, mode: new, suite: 'walk27.py', pol: '2026-12-28', pub: '2026-12-27' }
+          - { name: main, mode: new, suite: 'walk27.py', pol: '2026-12-28', pub: '2026-12-27' }
           - { name: next, mode: new, suite: 'next.py', pol: '2026-12-28', pub: '2026-12-27' }
-          # - { name: policyday-from-25, mode: new, suite: 'c8next.py', pol: '2026-12-25' }
-          # - { name: policyday-from-27, mode: new, suite: 'c8next.py', pol: '2026-12-27', pub: '2026-12-27' }
-          # - { name: todays-apps, mode: today, suite: 'walk27.py', pol: '2026-12-27', pub: '2026-12-27' }
+          - { name: policyday-from-25, mode: new, suite: 'c8next.py', pol: '2026-12-25' }
+          - { name: policyday-from-27, mode: new, suite: 'c8next.py', pol: '2026-12-27', pub: '2026-12-27' }
+          - { name: todays-apps, mode: today, suite: 'walk27.py', pol: '2026-12-27', pub: '2026-12-27' }
           - { name: swap, mode: swap, suite: 'swapnext.py', pol: '2026-12-27', pub: '2026-12-27' }
     services:
       db:
