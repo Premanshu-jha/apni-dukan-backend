@@ -29,7 +29,7 @@ import java.util.UUID;
 
 /**
  * Loyalty ended at a salon (its owner switched it off, or it left Pro or the trial): each app customer with an earned
- * reward there is told its last day, once each time loyalty ends (loyalty_rewards.ends_told_at, V325), from 10 AM the next day (Kabir's
+ * reward there is told its last day, once each time loyalty ends, but never the same reward within 7 days (loyalty_rewards.ends_told_at, V325), from 10 AM the next day (Kabir's
  * M1). We promised them that reward; without a word they would lose it.
  * <ul>
  *   <li>Not told: a reward held by a booking (told if it comes back and has days left), a used one, nobody once loyalty is on

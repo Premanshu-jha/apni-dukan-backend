@@ -525,17 +525,21 @@ public class LoyaltyStore {
         return jdbc.queryForList("SELECT s.shop_id FROM loyalty_settings s WHERE s.pro_until <= ? AND s.pro_until > ? "
                         + "AND (?::uuid IS NULL OR s.shop_id > ?::uuid) AND EXISTS (SELECT 1 FROM loyalty_rewards r "
                         + "WHERE r.shop_id = s.shop_id AND " + TO_TELL + " OFFSET 0) ORDER BY s.shop_id LIMIT ?", UUID.class,
-                at(endedBy), at(now.minus(TELL_FOR)), afterShop, afterShop, at(now), limit);
+                at(endedBy), at(now.minus(TELL_FOR)), afterShop, afterShop, at(now.minus(NOT_AGAIN_FOR)), at(now), limit);
     }
 
     /** A salon's cancel can give a reward 30 more days long after loyalty ended; nobody books this far ahead. */
     private static final java.time.Duration TELL_FOR = java.time.Duration.ofDays(180);
+    /** The same reward isn't announced as ending twice within so long. */
+    static final java.time.Duration NOT_AGAIN_FOR = java.time.Duration.ofDays(7);
 
     /**
      * ix_loyalty_rewards_to_tell (V326) and still good: not told since loyalty ended this time (they are told after s.pro_until, the
-     * midnight it ended). A reward with a day of its own (good_until) keeps it whenever loyalty ends again: told once. One parameter: now.
+     * midnight it ended), and not within {@link #NOT_AGAIN_FOR} either: an owner who taps the switch every day doesn't write to his
+     * customers every day (Nikhil's N4). Later she is told, if it is still off: the true new day, never earlier than the one she knows. A reward
+     * with a day of its own (good_until) keeps it whenever loyalty ends again: told once. Two parameters: now less NOT_AGAIN_FOR, now.
      */
-    private static final String TO_TELL = "r.status = 'EARNED' AND coalesce(r.ends_told_at, '-infinity'::timestamptz) < s.pro_until "
+    private static final String TO_TELL = "r.status = 'EARNED' AND coalesce(r.ends_told_at, '-infinity'::timestamptz) < least(s.pro_until, ?::timestamptz) "
             + "AND (r.ends_told_at IS NULL OR r.good_until IS NULL) AND r.who LIKE 'U%' AND " + ENDS + " > ?";
 
     /**
@@ -554,7 +558,7 @@ public class LoyaltyStore {
                         + "FROM loyalty_rewards r JOIN loyalty_settings s ON s.shop_id = r.shop_id WHERE r.shop_id = ? AND "
                         + TO_TELL + " ORDER BY r.who LIMIT ? FOR UPDATE OF r SKIP LOCKED",
                 (rs, n) -> new ToTell(rs.getObject("id", UUID.class), rs.getObject("user_id", UUID.class),
-                        rs.getInt("percent"), instant(rs, "ends"), rs.getBoolean("stopped")), shopId, at(now), limit);
+                        rs.getInt("percent"), instant(rs, "ends"), rs.getBoolean("stopped")), shopId, at(now.minus(NOT_AGAIN_FOR)), at(now), limit);
     }
 
     /** Which of these rewards have no last day to tell any more: used, held by a booking, over, or loyalty is on again. */
@@ -570,7 +574,7 @@ public class LoyaltyStore {
                 }, (rs, n) -> rs.getObject(1, UUID.class)));
     }
 
-    /** These rewards' customers were told, or aren't to be: once each time loyalty ends. */
+    /** These rewards' customers were told, or aren't to be: once each time loyalty ends, and not within 7 days. */
     public void told(java.util.Collection<UUID> rewardIds, Instant now) {
         jdbc.update("UPDATE loyalty_rewards SET ends_told_at = ? WHERE id = ANY (?)", ps -> {
             ps.setObject(1, at(now));

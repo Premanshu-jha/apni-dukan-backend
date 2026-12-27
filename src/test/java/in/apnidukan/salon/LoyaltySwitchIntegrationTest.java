@@ -432,15 +432,23 @@ class LoyaltySwitchIntegrationTest {
         assertThat(endsJob.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT title FROM notification_jobs WHERE type = ? AND user_id = ?", String.class,
                 LoyaltyEndsJob.TYPE, booked)).contains("50%").contains("16 जनवरी");
-        // On again and off again (twice that evening): a new last day, and both are told it, once
+        // On again and off again (twice that evening): a new last day. The screens have it at once; the message waits until 7 days after
+        // the last one, so that no owner's taps write to his customers every day
         CLOCK.set(india("2026-12-19T18:00"));
         on(null, null);
         off();
         on(null, null);
         off();
         CLOCK.set(india("2026-12-20T10:00"));
-        assertThat(endsJob.runOnce()).isEqualTo(2);
+        assertThat(endsJob.runOnce()).as("told on the 18th and the 19th").isZero();
+        assertThat(get("/salons/" + salon, venu).text()).contains("\"lastDay\":\"2027-01-18\"");
+        CLOCK.set(india("2026-12-25T10:00").plusSeconds(1));
+        assertThat(endsJob.runOnce()).isEqualTo(1);
+        CLOCK.set(india("2026-12-26T10:00").plusSeconds(1));
+        assertThat(endsJob.runOnce()).isEqualTo(1);
         assertThat(endsJob.runOnce()).isZero();
+        CLOCK.set(india("2027-01-04T10:00"));
+        assertThat(endsJob.runOnce()).as("once for that end").isZero();
         assertThat(jdbc.queryForList("SELECT title FROM notification_jobs WHERE type = ? AND user_id = ? ORDER BY created_at", String.class,
                 LoyaltyEndsJob.TYPE, venu)).containsExactly("Your 50% off ends on 16 January", "Your 50% off ends on 18 January");
     }
