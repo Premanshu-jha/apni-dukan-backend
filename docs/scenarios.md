@@ -2610,13 +2610,13 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 
 ## 67. The number customers see changes with the sign-in number (Pooja's P5, 27 Dec 2026)
 
-`SNS` = `SignInNumberSeenIntegrationTest`, `SSI` = `SalonScaleIntegrationTest`. "Told": `SALON_NUMBER_CHANGED` once, in the salon app's list and by push, and the line in the email.
+`SNS` = `SignInNumberSeenIntegrationTest`, `SSI` = `SalonScaleIntegrationTest`. "Told": `SALON_NUMBER_CHANGED` once, in the salon app's list, and the line in the email. `ACT` = `AuthControllerTest`.
 
 | # | Scenario | What happens | Test | Verdict |
 | --- | --- | --- | --- | --- |
 | 67.1 | The salon shows the number he signs in with; he changes it, in either app | `customersSeePhone` true before the codes; customers see the new one; told | SNS `heChangesItHimself` | OK-tested |
 | 67.2 | "Lost phone" | Told; `customersSeePhone` true in the answer. Before the codes nothing is said: whoever asks isn't signed in | SNS `hisPhoneIsLost` | OK-tested |
-| 67.3 | "Lost phone" with the number it has already | Not told again | SNS `hisPhoneIsLost` | OK-tested |
+| 67.3 | "Lost phone" with the number it has already | Not told again, `customersSeePhone` false in the answer | SNS `hisPhoneIsLost` | OK-tested |
 | 67.4 | One of our team owns a salon; a super admin changes the number on the Team page | Told. Only a name: not | SNS `ourTeamPage…` | OK-tested |
 | 67.5 | Two taps at once, or again after a lost answer | One change, told once | SNS `askedTwice…` | OK-tested |
 | 67.6 | A wrong code | Nothing changed, not told | SNS `aChangeThatIsRefused…` | OK-tested |
@@ -2628,3 +2628,5 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 67.12 | "Account moved" on the phones of before | As before, without the line: it is a push only, in no app's list | SNS `heChangesItHimself` | OK-tested |
 | 67.13 | After "lost phone" he only has the customer app | The salon app's list has it when he opens it; the customer app says it from `customersSeePhone` once it is built, and the email does | read | GAP until the app has it |
 | 67.14 | A sign-in or a refresh | `customersSeePhone` null: not looked up, six round trips as before. The app asks `GET /auth/me` when "Change number" opens | SNS `heChangesItHimself`, SSI `aRefreshIsSixRoundTrips` | OK-tested |
+| 67.15 | The database fails right after the change is saved | What customers see was found inside the save and isn't read again: no error from it, and the app still says it | ACT `whatCustomersSee…` | OK-tested |
+| 67.16 | The push of `SALON_NUMBER_CHANGED` | Often reaches nobody: the change signs every phone out, and the job looks about 2 seconds later. The message waits in the salon app's list; the apps say it on the screen (67.13) | read | INCONVENIENCE (accepted) |

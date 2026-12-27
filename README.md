@@ -2737,10 +2737,11 @@ The answer goes when its owner leaves the salon or the salon closes.
 
 **The number he signs in with changes** (`SignInNumberSeen`, `SignInNumberOnPage`): customers see the new one at once, so he is told. The ways,
 all of them: "change number" in either app (`AuthService.changePhone`), "lost phone" (`completeRecovery`), and our Team page for one of us who
-owns a salon (`AdminTeamService.edit`). Each writes one `SALON_NUMBER_CHANGED` in the change's own transaction (in the salon app's list and by push,
-in his language, without the number), only if customers see that number, "Show my number" of before included; a refused try or a second one writes none.
+owns a salon (`AdminTeamService.edit`). Each writes one `SALON_NUMBER_CHANGED` in the change's own transaction (in the salon app's list,
+in his language, without the number; its push often reaches nobody, as the change signs every phone out and the job looks 2 seconds later: don't count on it), only if customers see that number, "Show my number" of before included; a refused try or a second one writes none.
 The email about the change says it too, in English as the rest of it. **`user.customersSeePhone`** in `GET /auth/me` lets both
-apps say it before the codes go out, and in the answers to the change and to "lost phone" after it. Null in a sign-in and a refresh: not looked up, a
+apps say it before the codes go out, and in the answers to the change and to "lost phone" after it: there as found inside the save,
+so nothing read afterwards for it can turn a saved change into an error, and false when "lost phone" was given the number he has already. Null in a sign-in and a refresh: not looked up, a
 refresh stays six round trips. Before "lost phone" nothing is said, as whoever asks isn't signed in.
 
 **Taken back completely (V315).** He writes to us; our team takes the number off (`SalonChecksDesk.takeNumberOff`). The one customers see and the one
