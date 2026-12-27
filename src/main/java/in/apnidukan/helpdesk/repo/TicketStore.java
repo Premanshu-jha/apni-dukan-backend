@@ -758,12 +758,15 @@ public class TicketStore {
     /** The place in "Tell me when one opens" goes: from the messages, and from our emails that repeat them. The other words stay. */
     private void erasePlaces(List<UUID> ticketIds) {
         String in = "{" + String.join(",", ticketIds.stream().map(UUID::toString).toList()) + "}";
-        for (String column : List.of("ticket_messages SET body", "ticket_emails SET body", "tickets SET subject")) {
-            String name = column.substring(column.lastIndexOf(' ') + 1);
-            jdbc.update("UPDATE " + column + " = coalesce(nullif(btrim(regexp_replace(regexp_replace(" + name + ", ?, '', 'g'), ?, '', 'g')), "
-                    + "''), '-') WHERE " + (column.startsWith("tickets") ? "id" : "ticket_id") + " = ANY (CAST(? AS uuid[])) AND " + name
-                    + " ~ ?", PLACE, POINT, in, POINT);
-        }
+        jdbc.update("""
+                UPDATE ticket_messages SET body = coalesce(nullif(btrim(regexp_replace(regexp_replace(body, ?, '', 'g'), ?, '', 'g')), ''), '-')
+                WHERE ticket_id = ANY (CAST(? AS uuid[])) AND body ~ ?""", PLACE, POINT, in, POINT);
+        jdbc.update("""
+                UPDATE ticket_emails SET body = coalesce(nullif(btrim(regexp_replace(regexp_replace(body, ?, '', 'g'), ?, '', 'g')), ''), '-')
+                WHERE ticket_id = ANY (CAST(? AS uuid[])) AND body ~ ?""", PLACE, POINT, in, POINT);
+        jdbc.update("""
+                UPDATE tickets SET subject = coalesce(nullif(btrim(regexp_replace(subject, ?, '', 'g')), ''), '-')
+                WHERE id = ANY (CAST(? AS uuid[])) AND subject ~ ?""", POINT, in, POINT);
     }
 
     /**

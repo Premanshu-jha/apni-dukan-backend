@@ -163,8 +163,9 @@ public class BookingAlertStore {
 
     /** Online bookings made since then, whatever became of their messages. */
     public int booked(Instant since) {
-        return jdbc.queryForObject("SELECT count(*) FROM appointments WHERE kind = 'BOOKING' AND created_at > ?", Integer.class,
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM appointments WHERE kind = 'BOOKING' AND created_at > ?", Integer.class,
                 AppointmentStore.at(since));
+        return n == null ? 0 : n;
     }
 
     public Recent recent(Instant since) {
