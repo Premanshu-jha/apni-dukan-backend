@@ -314,6 +314,26 @@ class BookingAlertsIntegrationTest extends SalonPageTestBase {
         assertThat(count("admin_events WHERE event = 'CUSTOMER_NUMBER_SHOWN'")).as("each look, no refusal").isEqualTo(13);
     }
 
+    /** Nikhil's N10: the 11th look isn't saved (she has just deleted her account), and the 12th told nobody. */
+    @Test
+    void theSuperAdminsAreToldByTheFirstLookThatIsSavedWhenTheEleventhIsnt() {
+        CapturingSenders.ALERTS.clear();
+        String id = book(START, asha);
+        round();
+        String path = "/admin/unreached-bookings/" + id + "/customer-number";
+        for (int i = 0; i < 10; i++) {
+            ok(post(path, null, support));
+        }
+        String number = phone(asha);
+        jdbc.update("UPDATE users SET phone = NULL, deleted_at = now() WHERE id = ?", asha);
+        assertThat(post(path, null, support).code()).isEqualTo("NOT_WAITING");
+        assertThat(alerts(1, 300)).as("nothing was shown").isEmpty();
+        jdbc.update("UPDATE users SET phone = ?, deleted_at = NULL WHERE id = ?", number, asha);
+        ok(post(path, null, support));
+        ok(post(path, null, support));
+        assertThat(alerts(2, 1_000)).as("once").singleElement().satisfies(a -> assertThat(a.body()).contains("12 customers' numbers"));
+    }
+
     private static List<CapturingSenders.Email> alerts(int wanted, long withinMs) {
         long until = System.currentTimeMillis() + withinMs;
         while (CapturingSenders.ALERTS.size() < wanted && System.currentTimeMillis() < until) {

@@ -2282,6 +2282,48 @@ class SubscriptionIntegrationTest {
                 + "cancelled by the salon 1,%'")).isEqualTo(1);
     }
 
+    /** Nikhil's N11: his own one and 20 stopped ones, all made with other keys. */
+    @Test
+    void theSalonsOwnAndTwentyStoppedOnesCanAllBeSearchedFor() {
+        approve();
+        List<String> all = new ArrayList<>();
+        all.add((String) post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner).body().get("subscriptionId"));
+        for (int i = 0; i < 20; i++) {
+            stopped("sub_OLD" + i, true);
+            all.add("sub_OLD" + i);
+        }
+        CLOCK.advance(Duration.ofHours(2));
+        UNKNOWN.addAll(all);
+        assertThat(give(NO_CUSTOMER, boss).code()).isEqualTo("NOT_AT_RAZORPAY");
+        List<String> more = new ArrayList<>(all);
+        more.add("sub_MORE");
+        assertThat(give(Map.of("reason", "No new customer yet", "notAtRazorpay", more), boss).code()).isEqualTo("VALIDATION_FAILED");
+        Reply given = give(Map.of("reason", "No new customer yet", "notAtRazorpay", all), boss);
+        assertThat(given.status()).as(given.text()).isEqualTo(200);
+    }
+
+    /** Vikram's walk: notifications off, and the messages about money were in no list. */
+    @Test
+    void theOwnerFindsEveryMessageAboutMoneyInTheAppAndNobodyElseDoes() {
+        approve();
+        UUID barber = person("9000000003");
+        TestData.member(jdbc, salon, barber, "BARBER");
+        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(23)));
+        assertThat(notices.runOnce()).isEqualTo(1);
+        CLOCK.advance(Duration.ofMinutes(1));
+        assertThat(give(NO_CUSTOMER, boss).status()).isEqualTo(200);
+        Reply list = get("/me/notifications?app=partner", owner);
+        List<?> types = ((List<?>) list.body().get("items")).stream().map(i -> ((Map<?, ?>) i).get("type")).toList();
+        assertThat(types).as(list.text()).startsWith("SUBSCRIPTION_FREE_DAYS", "SUBSCRIPTION_ENDING");
+        assertThat(list.body()).containsEntry("unread", types.size());
+        assertThat(get("/me/notifications?app=customer", owner).text()).doesNotContain("SUBSCRIPTION_");
+        for (UUID other : List.of(helper, barber)) {
+            assertThat(get("/me/notifications?app=partner", other).text()).doesNotContain("SUBSCRIPTION_");
+        }
+        assertThat(post("/me/notifications/read?app=partner", Map.of(), owner).status()).isEqualTo(204);
+        assertThat(get("/me/notifications/unread-count?app=partner", owner).body()).containsEntry("unread", 0);
+    }
+
     private Reply checkPayment() {
         return post("/admin/shops/" + salon + "/subscription/check-payment", null, boss);
     }
