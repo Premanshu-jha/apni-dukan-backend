@@ -2672,3 +2672,26 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 68.33 | An older server for a while (rollback) | It counts again; forward again: off, its 30 days start anew within the hour | LSI `offStaysOff…` | OK-tested |
 | 68.34 | V325 on a salon that left Pro at 1 PM twelve days ago | Its 30 days end at midnight instead: some hours more | by hand on Postgres 16 | OK-untested |
 | 68.35 | An app customer walks in and says her number | The counter doesn't find a reward earned in the app: "Book in the app" | read | INCONVENIENCE (README) |
+
+## 69. A booking that reached no phone (27 Dec 2026; V327)
+
+`BAI` = `BookingAlertsIntegrationTest`, `BAT` = `BookingAlertTeamWorkTest`. README: "A booking that reached no phone". Screens: the admin website's builder, from the contract.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 69.1 | Alerts switched off in the app, signed out, a new phone, never switched on | Known at the first try, in seconds; on the list with the public number, the owner's name and number, the time, what for and with whom | BAI `noDeviceAtAll…` | OK-tested |
+| 69.2 | The owner has no phone, a helper has | Nothing: one phone is enough | BAI `onePhoneIsEnough…` | OK-tested |
+| 69.3 | Google or the browser's service refuses | On the list after 2 minutes; off it by itself when a later try arrives | BAI `aServiceThatRefuses…` | OK-tested |
+| 69.4 | Refused until we gave up (21 minutes) | Stays until called, seen, cancelled or over | BAI `refusedUntilWeGaveUp…` | OK-tested |
+| 69.5 | The customer moves it, and that reaches nobody | On the list again, "moved", also when it was called about before | BAI `aMoveThatReachesNobody…` | OK-tested |
+| 69.6 | Somebody of the salon opens that day, or Bookings | Off the list. Another day's screen doesn't count | BAI `itIsGoneWhen…` | OK-tested |
+| 69.7 | The day is open on the counter's screen anyway, without alerts | Seen within half a minute: our team is mostly not told at all. Told first and seen a moment later: the message went, the list is empty | BAI `whoHasTheDayOpen…`; the second: read | OK-tested |
+| 69.8 | Two of our team tick "Called" at once; one that is gone | One is noted, no error | BAI `calledIsForEverybody…` | OK-tested |
+| 69.9 | "Called" by mistake | It can't be taken back; the customer's booking and the salon's next look at the day stay | read | INCONVENIENCE (known) |
+| 69.10 | Our team is told | Once a booking on the admin website, and one email at most every 10 minutes; never a number | BAI `ourTeamIsToldOnce…`, BAT | OK-tested |
+| 69.11 | Booked at 11:30 PM for noon | Told at 8 AM; for 7:30 AM at 6:30 | BAI `atNightNobody…`, BAT `atNight…` | OK-tested |
+| 69.12 | A push service is down for everybody | One message and one email, again after 3 hours; the list says "our side". A salon without any phone is still told by itself | BAI `aPushServiceThatIsDown…` | OK-tested |
+| 69.13 | Our own sending stands still | The same as refused, after 2 minutes. The backend as a whole is down: nobody can book either | read | OK-untested |
+| 69.14 | The phone took it and is silent, off, or Android's own switch is off | We can't know. Our team looks at the first 20 bookings by hand | - | GAP (known) |
+| 69.15 | Two servers look at once | Nothing twice | BAI `whatIsOldIsForgotten…` | OK-tested |
+| 69.16 | A field agent, an owner or a customer asks for the list | 403 `SUPPORT_ONLY`; outside the team as for every admin page | BAI `noDeviceAtAll…` | OK-tested |

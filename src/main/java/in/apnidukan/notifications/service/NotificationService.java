@@ -88,7 +88,7 @@ public class NotificationService implements Notifications {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void queueAll(List<Notice> notices) {
+    public List<Queued> queueAll(List<Notice> notices) {
         List<Map.Entry<Notice, Channel>> rows = new ArrayList<>();
         for (Notice notice : inReadersLanguage(notices)) {
             Notice cleaned = clean(notice);
@@ -97,8 +97,14 @@ public class NotificationService implements Notifications {
                 rows.add(Map.entry(cleaned, Channel.SMS));
             }
         }
-        jobs.insertAll(rows, clock.instant());
+        List<Queued> written = jobs.insertAll(rows, clock.instant());
         versions.bumpAfterCommit(notices.stream().map(Notice::userId).toList());
+        return written;
+    }
+
+    @Override
+    public Map<UUID, Fate> fates(Collection<UUID> ids, Instant from) {
+        return jobs.fates(ids, from);
     }
 
     @Override

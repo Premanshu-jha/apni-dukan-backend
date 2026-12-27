@@ -195,6 +195,8 @@ public class SalonDayService {
     /** A pause that ends early or is shortened: a waiting offer message goes sooner. */
     private final SalonOfferService offers;
     private final CantFind cantFind;
+    /** A booking on the salon's screen is seen: our team needn't call about it. */
+    private final BookingAlerts alerts;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
@@ -203,7 +205,8 @@ public class SalonDayService {
                            SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
                            WalkInWhatsApp whatsApp, in.apnidukan.salon.repo.BirthdayStore birthdays,
                            SalonFeatures features, Loyalty loyalty, SalonOfferService offers, CantFind cantFind,
-                           Clock clock) {
+                           BookingAlerts alerts, Clock clock) {
+        this.alerts = alerts;
         this.cantFind = cantFind;
         this.offers = offers;
         this.loyalty = loyalty;
@@ -291,6 +294,7 @@ public class SalonDayService {
             return wholeDay(c, day, now, board).view();
         }
         Map<UUID, Appointment> changed = delta.get().changed();
+        alerts.shown(c.shopId(), changed.keySet());
         // Time alone: bookings whose start passed since the last answer show "not started" now
         if (now.isAfter(cursor.get().at())) {
             for (Appointment a : appointments.startedBetween(c.shopId(), cursor.get().at(), now, dayFrom, dayTo)) {
@@ -344,6 +348,7 @@ public class SalonDayService {
             return new UpcomingChanges(true, seq, board.setupVersion(), null, null);
         }
         Map<UUID, Appointment> changed = delta.get().changed();
+        alerts.shown(c.shopId(), changed.keySet());
         List<UUID> removed = new ArrayList<>(delta.get().removed());
         Instant from = cursor.get().at();
         if (now.isAfter(from)) {
@@ -463,6 +468,7 @@ public class SalonDayService {
             all = appointments.forDay(c.shopId(), c.staffId(), from, to);
             barbers = staff.findById(c.staffId()).stream().toList();
         }
+        alerts.shown(c.shopId(), all.stream().filter(Appointment::isBooking).map(Appointment::id).toList());
         Set<UUID> shown = barbers.stream().map(SalonStaff::getId).collect(Collectors.toSet());
         Map<UUID, List<BookedService>> services = appointments.services(all.stream().map(Appointment::id).toList());
         Map<UUID, Person> customers = users.find(all.stream().map(Appointment::customerId)
@@ -787,6 +793,7 @@ public class SalonDayService {
         Instant until = Availability.dayStart(today(now).plusDays(UPCOMING_DAYS + 1L));
         List<Appointment> page = appointments.upcomingInSalon(c.shopId(), c.seesAll() ? null : c.staffId(), now,
                 until, after, UPCOMING_PAGE);
+        alerts.shown(c.shopId(), page.stream().filter(Appointment::isBooking).map(Appointment::id).toList());
         // It changes by time alone when one of these starts (notStarted) or ends (it leaves the list), and at
         // midnight (the 31-day bound moves)
         Instant validUntil = earliest(now, page.stream().flatMap(a -> java.util.stream.Stream.of(a.startsAt(),

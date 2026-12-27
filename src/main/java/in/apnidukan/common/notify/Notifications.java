@@ -14,8 +14,28 @@ public interface Notifications {
 
     void queue(Notice notice);
 
-    /** queue() for many notices, written in batches (one round trip per few hundred rows, not one per row). */
-    void queueAll(java.util.List<Notice> notices);
+    /**
+     * queue() for many notices, written in batches (one round trip per few hundred rows, not one per row).
+     * @return what was written, one for each channel, for a caller who asks later what became of it ({@link #fates})
+     */
+    java.util.List<Queued> queueAll(java.util.List<Notice> notices);
+
+    record Queued(UUID id, String type) {
+    }
+
+    /** What became of these messages, written at {@code from} or later. One that is gone (its person left the salon) is left out. */
+    Map<UUID, Fate> fates(java.util.Collection<UUID> ids, Instant from);
+
+    enum Fate {
+        /** Still to be sent, or tried again. */
+        WAITING,
+        /** A push or SMS service took it for at least one device. */
+        REACHED,
+        /** The person has no device, or every one is gone; or it was cancelled. */
+        NO_DEVICE,
+        /** Refused until we gave up. */
+        REFUSED
+    }
 
     /** cancelPending() for many subjects, in one statement. */
     void cancelPendingAll(java.util.Collection<UUID> refIds);

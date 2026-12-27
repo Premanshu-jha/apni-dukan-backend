@@ -3348,6 +3348,34 @@ code of a booking) and a word to her when it is used. Switched off, on and off a
 `SELECT shop_id FROM loyalty_settings WHERE off_from IS NOT NULL AND off_until IS NULL;` and tell those owners. Forward again it is off as before, and
 the hourly check starts its 30 days anew.
 
+### A booking that reached no phone (V327; deploy the backend first; no change for today's apps)
+
+A customer books, comes, and nobody there knew: she never comes back. So our team is told at once and calls the salon (`BookingAlerts`).
+
+- **When it is known.** Each new or moved online booking writes its salon messages (the owner, helpers, its barber) and one row in `booking_alerts`
+  that names them. `BookingAlertJob` (every 10 seconds, one server) asks what became of them. One phone got it: the row is deleted. Every message
+  ended and none arrived: missed, `NO_PHONE` (no device: alerts switched off in the app, signed out, never switched on, a new phone, the app
+  removed), usually within 15 seconds of the booking. Refused, or not even tried because our own sending is behind, for 2 minutes: `NOT_SENT`; we go on trying
+  (up to about 21 minutes), and it leaves the list by itself when a try arrives.
+- **What nobody can see from here.** The push service said yes, and nobody noticed: a silent phone, a phone that is off or without internet
+  (Google keeps the message 6 hours), our notifications switched off in Android's own settings after they were on in the app, a battery saver that holds them back. Until
+  that is known better, our team looks at the first 20 bookings by hand.
+- **Off the list** when somebody of the salon has the booking on a screen (`GET /salon/day` of its date or `/salon/upcoming`, also only what
+  changed: today's app asks only while that screen is open), when our team ticks "Called", when a try arrives, or when the booking doesn't wait any more.
+- **Told** on the admin website's browsers once a booking (`BookingAlertTeamWork`), from 8 AM to 10 PM, at night an hour before the booking at
+  the latest; and by email to the super admins, at most every 10 minutes: the notification uses the same push services, and reaches nobody while no browser of our
+  team has it on. Never a number in either.
+- **No flood.** 3 salons refused within an hour, or 10 salons of any kind: one message ("Most likely our side"), again after 3 hours; the list has
+  all of them.
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /admin/unreached-bookings` | new; 403 `SUPPORT_ONLY` for field agents | admin website: at the top of the first page, a salon's bookings together |
+| `POST /admin/unreached-bookings/called` `{bookingIds}` | new; answers the list | the ids on the screen |
+
+**Under load.** One small insert with a booking; the job reads 500 at a time through a partial index and the messages by their key. A day's whole
+answer costs one more small read. Rows go after 45 days. **Rollback:** nothing to do; an older server doesn't write the table.
+
 ### Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration, no app change)
 
 Before this, nothing would have told us about a break-in: every log line was plain text tagged `info`, and a copied

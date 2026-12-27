@@ -17,6 +17,7 @@ import in.apnidukan.salon.domain.CantFindMessage;
 import in.apnidukan.salon.domain.SalonStaff;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.BookingAlertStore;
 import in.apnidukan.salon.repo.EarlierSlotAlertStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
 import org.springframework.beans.factory.annotation.Value;
@@ -68,6 +69,8 @@ public class SalonNotices {
     private final ShopMemberships memberships;
     private final SalonStaffRepository staff;
     private final UserDirectory users;
+    /** Whether the salon's messages about a new or moved booking reach a phone there (BookingAlerts). */
+    private final BookingAlertStore alerts;
     private final boolean ownerBookingSms;
 
     /**
@@ -77,8 +80,9 @@ public class SalonNotices {
      *                        cancel (off by default; barbers keep theirs when the template is set)
      */
     public SalonNotices(Notifications notifications, @Lazy ShopMemberships memberships, SalonStaffRepository staff,
-                        UserDirectory users,
+                        UserDirectory users, BookingAlertStore alerts,
                         @Value("${app.notifications.owner-booking-sms:false}") boolean ownerBookingSms) {
+        this.alerts = alerts;
         this.ownerBookingSms = ownerBookingSms;
         this.notifications = notifications;
         this.memberships = memberships;
@@ -88,8 +92,8 @@ public class SalonNotices {
 
     /**
      * Booking saved: the confirmation now, the reminder 60 minutes before if it was booked well ahead, and the salon
-     * told. The barber's name and sign-in come from the setup the booking was made with (in memory), so it costs three
-     * statements: the customer's name, the salon's members, and every message in one batch.
+     * told. The barber's name and sign-in come from the setup the booking was made with (in memory), so it costs four
+     * statements: the customer's name, the salon's members, every message in one batch, and the watch over them.
      */
     public void booked(Appointment a, ShopCard salon, List<BookedService> services, SalonSetups.Setup setup,
                        Instant now) {
@@ -116,7 +120,11 @@ public class SalonNotices {
                 Text.of("SALON_NEW_BOOKING", Map.of("time", TIME.format(a.startsAt()), "who", who.value(),
                         "services", names(services), "barber", barber.value(), "when", new DayTime(a.startsAt()),
                         "booking", a.bookingNo()))));
-        notifications.queueAll(out);
+        alerts.watch(a.id(), a.shopId(), ids(notifications.queueAll(out), "SALON_NEW_BOOKING"), false, now);
+    }
+
+    private static List<UUID> ids(List<Notifications.Queued> written, String type) {
+        return written.stream().filter(q -> q.type().equals(type)).map(Notifications.Queued::id).toList();
     }
 
     private static Set<UUID> loginOf(SalonSetups.Barber barber) {
@@ -139,13 +147,14 @@ public class SalonNotices {
         remind(moved, salon, now);
         Who who = customer(moved);
         Who barber = barber(moved.staffId());
-        tellSalon(moved, List.of(before.staffId(), moved.staffId()), "SALON_BOOKING_MOVED", "Booking moved",
+        List<Notifications.Queued> told = tellSalon(moved, List.of(before.staffId(), moved.staffId()), "SALON_BOOKING_MOVED", "Booking moved",
                 who.english() + " moved booking " + moved.bookingNo() + " from " + DAY_TIME.format(before.startsAt())
                         + " to " + DAY_TIME.format(moved.startsAt()) + ", with " + barber.english() + ".",
                 salonSms(who.english(), moved, barber.english()), moved.customerId(), now,
                 Text.of("SALON_BOOKING_MOVED", Map.of("who", who.value(), "booking", moved.bookingNo(),
                         "from", new DayTime(before.startsAt()), "to", new DayTime(moved.startsAt()),
                         "barber", barber.value())));
+        alerts.watch(moved.id(), moved.shopId(), ids(told, "SALON_BOOKING_MOVED"), true, now);
     }
 
     /** The customer cancelled: they and the salon are told. */
@@ -572,9 +581,9 @@ public class SalonNotices {
      * the front desk).
      * @param about the customer the text names, so their account deletion blanks it (null when it names nobody)
      */
-    private void tellSalon(Appointment a, List<UUID> barbers, String type, String title, String body,
+    private List<Notifications.Queued> tellSalon(Appointment a, List<UUID> barbers, String type, String title, String body,
                            Map<String, String> sms, UUID about, Instant now, Text text) {
-        notifications.queueAll(salonNotices(a, logins(barbers), type, title, body, sms, about, now, text));
+        return notifications.queueAll(salonNotices(a, logins(barbers), type, title, body, sms, about, now, text));
     }
 
     private List<Notice> salonNotices(Appointment a, Set<UUID> barberLogins, String type, String title, String body,
