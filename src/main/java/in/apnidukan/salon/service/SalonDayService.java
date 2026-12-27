@@ -611,7 +611,14 @@ public class SalonDayService {
                 SalonOffer.price(setup.services(), offers, start), now());
         return new WalkInPrices(priced.lines().stream().map(s -> walkInPrice(s, byId)).toList(),
                 priced.reward() == null ? null
-                        : new RewardPercent(priced.reward().percent()));
+                        : new RewardPercent(priced.reward().percent()), loyalty.counts(c.shopId(), now()));
+    }
+
+    /** The same before a number is typed: no reward, and whether a visit with one would count for loyalty. */
+    @Transactional
+    public WalkInPrices walkInPricesWithoutNumber(UUID userId, Instant at) {
+        List<WalkInPrice> prices = walkInPrices(userId, at);
+        return new WalkInPrices(prices, null, loyalty.counts(access.walkIns(userId).shopId(), now()));
     }
 
     /** When the offer's hours end today, as "14:00" (India time); null when it runs all day. */

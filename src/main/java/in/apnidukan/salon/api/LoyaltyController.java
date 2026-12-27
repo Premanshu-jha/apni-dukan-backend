@@ -29,12 +29,19 @@ public class LoyaltyController {
     public record Rule(Integer every, Integer percent) {
     }
 
+    /** Off, or on again with both numbers or as they are. */
+    public record Switch(Boolean on, Integer every, Integer percent) {
+    }
+
     /** A typed number (in the body: a number never goes in a URL). */
     public record NumberRequest(@NotBlank @Size(max = 20) String phone) {
     }
 
-    /** The walk-in form's prices for a typed number; {@code at}: a walk-in kept for later today (as GET's ?at=). */
-    public record PricesRequest(@NotBlank @Size(max = 20) String phone, Instant at) {
+    /**
+     * The walk-in form's prices for a typed number (null: none typed yet); {@code at}: a walk-in kept for later today (as
+     * GET's ?at=).
+     */
+    public record PricesRequest(@Size(max = 20) String phone, Instant at) {
     }
 
     private final Loyalty loyalty;
@@ -55,10 +62,16 @@ public class LoyaltyController {
         return loyalty.overview(currentUser.get().userId());
     }
 
-    /** 400 VALIDATION_FAILED (details.every, details.percent), 403 OWNER_ONLY, 409 PLAN_FEATURE. */
+    /** 400 VALIDATION_FAILED (details.every, details.percent), 403 OWNER_ONLY, 409 PLAN_FEATURE, LOYALTY_OFF. */
     @PutMapping("/api/v1/salon/loyalty")
     public Loyalty.Overview change(@RequestBody Rule in) {
         return loyalty.change(currentUser.get().userId(), in.every(), in.percent());
+    }
+
+    /** Off and on (README "Loyalty off and on"): 400 VALIDATION_FAILED, 403 OWNER_ONLY, 409 PLAN_FEATURE. */
+    @PutMapping("/api/v1/salon/loyalty/switch")
+    public Loyalty.Overview switchTo(@RequestBody Switch in) {
+        return loyalty.switchTo(currentUser.get().userId(), in.on(), in.every(), in.percent());
     }
 
     @GetMapping("/api/v1/salon/loyalty/rewards")
@@ -82,11 +95,15 @@ public class LoyaltyController {
      * lower than the offer ({@code reward} set when there is one), worked out here. 400 INVALID_PHONE. It tells
      * whether the number has a reward here, so it counts on the same 120 distinct numbers an hour as the number's other
      * lookups (Nikhil's R2, NumberReads: the minute's refresh of the same number is free): 429 TOO_MANY_REQUESTS, 503
-     * SERVICE_BUSY (GET /salon/walk-ins/prices, without a number, doesn't count).
+     * SERVICE_BUSY. Without a number (null) it is what GET /salon/walk-ins/prices answers, and doesn't count; both ways it
+     * says whether a visit with a number counts for loyalty now ({@code loyaltyCounts}), which GET's plain list can't.
      */
     @PostMapping("/api/v1/salon/walk-ins/prices")
     public BookingResponses.WalkInPrices walkInPrices(@Valid @RequestBody PricesRequest body) {
         UUID me = currentUser.get().userId();
+        if (body.phone() == null) {
+            return day.walkInPricesWithoutNumber(me, body.at());
+        }
         numberReads.require(me, body.phone());
         return day.walkInPrices(me, body.at(), body.phone());
     }

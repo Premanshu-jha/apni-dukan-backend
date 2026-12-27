@@ -1,5 +1,6 @@
 package in.apnidukan.salon.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.SalonCategory;
@@ -362,10 +363,12 @@ public final class BookingResponses {
      * @param offerPrices the chosen services' prices in the offers that apply at some of these starts, each with its
      *                lowest before the offer; a start's are those of its offerIds
      * @param rewardPrices the chosen services' prices with the reward, where it is paid at some of these starts
+     * @param loyaltyEnded what this customer lost when loyalty ended here, for 90 days; null when nothing, or when moving
      */
     public record Slots(LocalDate date, int durationMinutes, int freeCancelMinutes, List<Slot> starts,
                         List<DayBusyView> days, RewardShown reward, LoyaltyRule loyalty,
-                        List<OfferPriceView> offerPrices, List<RewardPriceView> rewardPrices) {
+                        List<OfferPriceView> offerPrices, List<RewardPriceView> rewardPrices,
+                        LoyaltyEnded loyaltyEnded) {
 
         public Slots {
             rewardPrices = List.copyOf(rewardPrices);
@@ -385,8 +388,19 @@ public final class BookingResponses {
         }
     }
 
-    /** A loyalty reward the customer has earned at the salon: {@code percent}% off (per service, against offers). */
-    public record RewardShown(int percent) {
+    /**
+     * A loyalty reward the customer has earned at the salon: {@code percent}% off (per service, against offers).
+     * @param lastDay the last India day it can be booked with, once loyalty ended there; left out while it has none
+     */
+    public record RewardShown(int percent, @JsonInclude(JsonInclude.Include.NON_NULL) LocalDate lastDay) {
+    }
+
+    /**
+     * Loyalty ended at the salon, for a customer who has no reward there (any more).
+     * @param rewardPercent the reward they had, which ended unused; null: they only had visits counted
+     * @param rewardLastDay its last India day
+     */
+    public record LoyaltyEnded(Integer rewardPercent, LocalDate rewardLastDay) {
     }
 
     /**
@@ -394,7 +408,7 @@ public final class BookingResponses {
      * @param count this customer's visits already counted since their last reward, not the next one (done visits
      *              only; as the salon's count for a number)
      * @param countedSince the India day the count started for this customer here: the later of the salon's start on
-     *              Pro and their last reward (Kavya)
+     *              Pro and their last reward (Kavya); null when visits from before that start count on
      */
     public record LoyaltyRule(int every, int percent, int count, LocalDate countedSince) {
     }
@@ -465,6 +479,7 @@ public final class BookingResponses {
      * @param rewardEnds   a booking holding a loyalty reward: when that reward stops being valid (the salon left Pro:
      *                     30 days after; or it expired already), so the cancel sheet can say it won't come back;
      *                     null when no end is set (the salon on Pro) or no reward is held (Kavya)
+     * @param rewardLastDay the last India day before rewardEnds, all of which the reward is good; null with it
      * @param salonPhotoUrl   the salon's photo, a link valid for at least 15 more minutes; null if none
      * @param barber          who it is with now
      * @param requestedBarber the barber the customer asked for; null for any barber. The same id as barber's with the name they chose, when
@@ -490,7 +505,7 @@ public final class BookingResponses {
                               Instant startsAt, Instant endsAt, Instant heldUntil, AppointmentStatus status,
                               String startCode, String cancelReason, boolean canChange,
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
-                              MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
+                              MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds, LocalDate rewardLastDay,
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
                               String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode,
                               String publicPhone, String landmark, PriceQuestion priceQuestion, CantFind cantFind, boolean choseWoman,
@@ -500,7 +515,7 @@ public final class BookingResponses {
         public BookingView nothingChanged() {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
-                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
+                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, rewardLastDay, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark,
                     priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold, true);
         }
@@ -510,7 +525,7 @@ public final class BookingResponses {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink,
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
-                    lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
+                    lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, rewardLastDay, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark,
                     priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold, unchanged);
         }
@@ -519,7 +534,7 @@ public final class BookingResponses {
         public BookingView withSalon(String itsPhone, String itsLandmark) {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
-                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
+                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, rewardLastDay, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, itsPhone, itsLandmark,
                     priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold, unchanged);
         }
@@ -527,7 +542,7 @@ public final class BookingResponses {
         public BookingView withPriceQuestion(PriceQuestion q) {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
-                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
+                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, rewardLastDay, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark, q, cantFind,
                     choseWoman, salonSaysYes, womanNotTold, unchanged);
         }
@@ -753,8 +768,9 @@ public final class BookingResponses {
      * Every service's price for a walk-in with this number (POST /salon/walk-ins/prices): each service the lower of
      * the offer and the number's earned loyalty reward (Pro, or within 30 days after Pro).
      * @param reward the earned reward this visit uses on every service it makes cheaper; null when there is none
+     * @param loyaltyCounts a visit with a number counts for loyalty now (on Pro, and not switched off)
      */
-    public record WalkInPrices(List<WalkInPrice> prices, RewardPercent reward) {
+    public record WalkInPrices(List<WalkInPrice> prices, RewardPercent reward, boolean loyaltyCounts) {
 
         public WalkInPrices {
             prices = List.copyOf(prices);

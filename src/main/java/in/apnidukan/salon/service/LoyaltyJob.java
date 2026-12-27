@@ -33,7 +33,7 @@ import java.util.UUID;
  *       service, counted, and a reward earned at the count that earns it. The re-read window covers completions that
  *       commit late with an older stamp (a long automatic-end round stamps its batches with one moment);</li>
  *   <li>every hour, the salons loyalty thinks are on Pro, each checked against its plan in effect: one that left Pro
- *       gets the moment its plan changed (SalonFeatures.proEndedAt; the moment it was seen off when its subscription
+ *       gets the end of the day its plan changed (SalonFeatures.proEndedAt; the day it was seen off when its subscription
  *       can't say), and its earned rewards are given for 30 days from then;</li>
  *   <li>every minute, the rewards that expired when a salon came back to Pro after its 30 days, with the visits
  *       that earned them ({@link #expire}, Siddharth's F1);</li>
@@ -147,6 +147,7 @@ public class LoyaltyJob {
      */
     public int expire(Duration budget) {
         long stopAt = System.nanoTime() + budget.toNanos();
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         int gone = 0;
         UUID after = null;
         List<LoyaltyStore.Expiring> page;
@@ -159,7 +160,7 @@ public class LoyaltyJob {
                     if (System.nanoTime() - stopAt > 0) {
                         break outer;   // out of time: the rest next round
                     }
-                    batch = statements.run(() -> store.expireBatch(e.shopId(), e.before(), EXPIRE_BATCH));
+                    batch = statements.run(() -> store.expireBatch(e.shopId(), e.before(), now, EXPIRE_BATCH));
                     gone += batch;
                 } while (batch == EXPIRE_BATCH);
                 statements.run(() -> store.expiryDone(e.shopId(), e.before()));
@@ -178,7 +179,7 @@ public class LoyaltyJob {
             if ("COMPLETED".equals(h.status())) {
                 loyalty.used(h, now);
             } else {
-                store.giveBack(h.rewardId());   // cancelled or missed: the reward stays for the next visit
+                store.giveBack(h.rewardId(), h.bySalon(), now);   // cancelled or missed: it stays for the next visit
             }
         }
         return over.size();
@@ -195,9 +196,10 @@ public class LoyaltyJob {
         List<Done> done = store.unread(last.at().minus(RESCAN), until, BATCH);
         plans.load(done.stream().map(Done::shopId).toList());   // the batch's salons' plans in one read
         for (Done d : done) {
-            // A reward visit is settled by itself (settle); a free visit or a salon not on Pro counts nothing
+            // A reward visit is settled by itself (settle); a free visit or a salon not on Pro counts nothing, nor does one
+            // done while loyalty was switched off (Loyalty.counted)
             if (!d.reward() && d.priced() && plans.pro(d.shopId())) {
-                loyalty.counted(d.shopId(), d.who(), d.appointmentId(), d.day(), now);
+                loyalty.counted(d.shopId(), d.who(), d.appointmentId(), d.day(), d.doneAt(), now);
             }
         }
         store.seen(done.stream().map(Done::appointmentId).toList(), now);
@@ -213,6 +215,7 @@ public class LoyaltyJob {
     /** The hourly check: salons that left Pro get the moment it changed. Returns how many left. Tests call it. */
     public int checkPlans() {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        store.endSwitchedOff(Loyalty.endOfDay(now));   // before the plans: these are on Pro
         int left = 0;
         UUID after = null;
         List<UUID> page;
@@ -222,7 +225,8 @@ public class LoyaltyJob {
             plans.load(page);   // the page's plans in one read, not one a salon
             for (UUID shop : page) {
                 if (!plans.pro(shop)) {
-                    store.offPro(shop, features.proEndedAt(shop, now));   // when it changed, not now (Neha's 3a)
+                    // The day it changed, not now (Neha's 3a), to its end
+                    store.offPro(shop, Loyalty.endOfDay(features.proEndedAt(shop, now)));
                     left++;
                 }
             }

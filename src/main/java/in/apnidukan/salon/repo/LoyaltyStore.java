@@ -16,7 +16,8 @@ import java.util.UUID;
  * Pro loyalty (V140): each salon's rule and its time on Pro (loyalty_settings), the visits counted (loyalty_visits, one
  * a day per customer) and the rewards (loyalty_rewards: EARNED, HELD by a visit not done yet, USED). A customer is
  * {@code who}: 'P' + the 10-digit phone (a walk-in with a number) or 'U' + the user id (an app customer). Everything
- * reads and writes the main database (a reward is used once, under its row's lock).
+ * reads and writes the main database (a reward is used once, under its row's lock). Loyalty ends when the salon leaves Pro
+ * or its owner switches it off (V325); pro_until is the one start of the 30 days for both.
  */
 @Repository
 public class LoyaltyStore {
@@ -30,14 +31,42 @@ public class LoyaltyStore {
     /**
      * A salon's rule and time on Pro.
      * @param proFrom  when loyalty first saw it on Pro this time (visits count from then); null: never on Pro
-     * @param proUntil when it left Pro (null: still on Pro, or never); earned rewards are given 30 days after it
+     * @param proUntil the end of the India day loyalty ended on: it left Pro, or its owner switched loyalty off (null:
+     *                 it runs, or never did); earned rewards are given 30 days after it
+     * @param offFrom  when its owner last switched it off (null: never)
+     * @param offUntil when he switched it on again; null while it is off
      */
-    public record Settings(int every, int percent, Instant proFrom, Instant proUntil) {
+    public record Settings(int every, int percent, Instant proFrom, Instant proUntil, Instant offFrom,
+                           Instant offUntil) {
+
+        /** Never switched off. */
+        public Settings(int every, int percent, Instant proFrom, Instant proUntil) {
+            this(every, percent, proFrom, proUntil, null, null);
+        }
+
+        /** Its owner switched loyalty off (whatever its plan is). */
+        public boolean off() {
+            return offFrom != null && offUntil == null;
+        }
+
+        /** Whether a visit done at {@code t} was done while loyalty was switched off, now or the last time: never counted. */
+        public boolean doneWhileOff(Instant t) {
+            return offFrom != null && !t.isBefore(offFrom) && (offUntil == null || t.isBefore(offUntil));
+        }
     }
 
-    /** A reward of one customer: EARNED, HELD (appointmentId: the visit it is priced into) or USED. */
+    /**
+     * A reward of one customer: EARNED, HELD (appointmentId: the visit it is priced into) or USED.
+     * @param ends when it stops being good (loyalty_reward_end, V325); null: no end is set
+     */
     public record Reward(UUID id, UUID shopId, String who, int percent, String status, Instant earnedAt,
-                         UUID appointmentId) {
+                         UUID appointmentId, Instant ends) {
+
+        /** Without an end. */
+        public Reward(UUID id, UUID shopId, String who, int percent, String status, Instant earnedAt,
+                      UUID appointmentId) {
+            this(id, shopId, who, percent, status, earnedAt, appointmentId, null);
+        }
     }
 
     /** A counted visit: when, and whether it was the visit that used a reward. */
@@ -59,13 +88,18 @@ public class LoyaltyStore {
      * @param day    the visit's India date (of its start, as the Dashboard places visits)
      * @param priced a service of it has a price (its list price, so a free reward visit is still one)
      * @param reward a reward is held by or was used on this visit
+     * @param doneAt when its services were over: the automatic end notes it later (completedAt)
      */
     public record Done(UUID appointmentId, UUID shopId, String who, Instant completedAt, LocalDate day,
-                       boolean priced, boolean reward) {
+                       boolean priced, boolean reward, Instant doneAt) {
     }
 
-    /** A held reward whose visit is over: COMPLETED (used), or CANCELLED_* / NO_SHOW (given back). */
-    public record Settled(UUID rewardId, UUID appointmentId, UUID shopId, String who, String status, LocalDate day) {
+    /**
+     * A held reward whose visit is over: COMPLETED (used), or CANCELLED_* / NO_SHOW (given back).
+     * @param bySalon a booking the salon cancelled
+     */
+    public record Settled(UUID rewardId, UUID appointmentId, UUID shopId, String who, String status, LocalDate day,
+                          boolean bySalon) {
     }
 
     private final JdbcTemplate jdbc;
@@ -77,9 +111,20 @@ public class LoyaltyStore {
     // ---------- the rule and the time on Pro ----------
 
     public Optional<Settings> settings(UUID shopId) {
-        return jdbc.query("SELECT every_visit, percent, pro_from, pro_until FROM loyalty_settings WHERE shop_id = ?",
-                (rs, n) -> new Settings(rs.getInt("every_visit"), rs.getInt("percent"), instant(rs, "pro_from"),
-                        instant(rs, "pro_until")), shopId).stream().findFirst();
+        return jdbc.query(SETTINGS, LoyaltyStore::settings, shopId).stream().findFirst();
+    }
+
+    /** As above, its row locked until the transaction ends: the owner's changes of it, one after the other. */
+    public Optional<Settings> lockSettings(UUID shopId) {
+        return jdbc.query(SETTINGS + " FOR UPDATE", LoyaltyStore::settings, shopId).stream().findFirst();
+    }
+
+    private static final String SETTINGS = "SELECT every_visit, percent, pro_from, pro_until, off_from, off_until "
+            + "FROM loyalty_settings WHERE shop_id = ?";
+
+    private static Settings settings(ResultSet rs, int n) throws SQLException {
+        return new Settings(rs.getInt("every_visit"), rs.getInt("percent"), instant(rs, "pro_from"),
+                instant(rs, "pro_until"), instant(rs, "off_from"), instant(rs, "off_until"));
     }
 
     /**
@@ -93,7 +138,8 @@ public class LoyaltyStore {
      * #freeTimesRead}, Loyalty.shown), a HELD one given back after it is deleted ({@link #giveBack}, the V245
      * trigger), and LoyaltyJob deletes them, with the visits that earned them, in batches ({@link #expireBatch}). A
      * reward earned from now on is earned at or after now, so never before it. One statement under the row's lock:
-     * with two servers at once, the second finds the row already back on Pro and changes nothing.
+     * with two servers at once, the second finds the row already back on Pro and changes nothing. Switched off by its
+     * owner: nothing changes either, whatever its plan is ({@link #switchOn} is the only way back).
      */
     public Settings onPro(UUID shopId, Instant now) {
         jdbc.update("""
@@ -102,7 +148,8 @@ public class LoyaltyStore {
                     expired_before = CASE WHEN loyalty_settings.pro_until <= ?::timestamptz
                         THEN GREATEST(loyalty_settings.expired_before, loyalty_settings.pro_until + ?::interval)
                         ELSE loyalty_settings.expired_before END
-                WHERE loyalty_settings.pro_from IS NULL OR loyalty_settings.pro_until IS NOT NULL
+                WHERE (loyalty_settings.pro_from IS NULL OR loyalty_settings.pro_until IS NOT NULL)
+                  AND (loyalty_settings.off_from IS NULL OR loyalty_settings.off_until IS NOT NULL)
                 """, shopId, at(now), at(now), at(now.minus(HONOUR)), HONOUR.toSeconds() + " seconds");
         return settings(shopId).orElseThrow();
     }
@@ -114,6 +161,36 @@ public class LoyaltyStore {
     public void offPro(UUID shopId, Instant since) {
         jdbc.update("UPDATE loyalty_settings SET pro_until = GREATEST(?, pro_from) WHERE shop_id = ? "
                 + "AND pro_from IS NOT NULL AND pro_until IS NULL", at(since), shopId);
+    }
+
+    /**
+     * The owner switches loyalty off at {@code now}: earned rewards are given for 30 days from {@code endOfDay}, or for
+     * what is left of them if it had ended already. Off already: nothing changes, so the 30 days never start again.
+     */
+    public void switchOff(UUID shopId, Instant now, Instant endOfDay, UUID by) {
+        jdbc.update("UPDATE loyalty_settings SET off_from = ?, off_until = NULL, pro_until = coalesce(pro_until, ?), "
+                + "updated_by = ?, updated_at = ? WHERE shop_id = ? AND pro_from IS NOT NULL "
+                + "AND (off_from IS NULL OR off_until IS NOT NULL)", at(now), at(endOfDay), by, at(now), shopId);
+    }
+
+    /** ...and on again: from here as a return to Pro ({@link #onPro}: within the 30 days, after them). On already: nothing. */
+    public void switchOn(UUID shopId, Instant now, UUID by) {
+        jdbc.update("""
+                UPDATE loyalty_settings SET off_until = GREATEST(off_from, ?), pro_from = ?, pro_until = NULL,
+                    expired_before = CASE WHEN pro_until <= ?::timestamptz
+                        THEN GREATEST(expired_before, pro_until + ?::interval) ELSE expired_before END,
+                    updated_by = ?, updated_at = ?
+                WHERE shop_id = ? AND off_from IS NOT NULL AND off_until IS NULL
+                """, at(now), at(now), at(now.minus(HONOUR)), HONOUR.toSeconds() + " seconds", by, at(now), shopId);
+    }
+
+    /**
+     * Switched off, but its 30 days don't run: only an older server, which doesn't know the switch, leaves that (it takes
+     * the salon for one back on Pro). They start now.
+     */
+    public int endSwitchedOff(Instant endOfDay) {
+        return jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE off_from IS NOT NULL AND off_until IS NULL "
+                + "AND pro_from IS NOT NULL AND pro_until IS NULL", at(endOfDay));
     }
 
     /** The owner's change of the two numbers (kept when the salon leaves Pro, for when it comes back). */
@@ -159,17 +236,22 @@ public class LoyaltyStore {
                 at(after), limit);
     }
 
-    /** The customer's open reward (EARNED or HELD), if any; {@code lock}: under its row's lock (to use it). */
+    /**
+     * The customer's open reward (EARNED or HELD), if any, also one whose end is over (Loyalty.good); {@code lock}: under
+     * its row's lock (to use it).
+     */
     public Optional<Reward> openReward(UUID shopId, String who, boolean lock) {
         return jdbc.query(lock ? OPEN_LOCKED : OPEN, LoyaltyStore::reward, shopId, who).stream().findFirst();
     }
 
-    /** An EARNED reward earned before the salon's expired_before has expired (onPro): never open, never priced. */
-    private static final String OPEN = "SELECT id, shop_id, who, percent, status, earned_at, appointment_id "
-            + "FROM loyalty_rewards r WHERE shop_id = ? AND who = ? AND status <> 'USED' "
-            + "AND NOT (status = 'EARNED' AND earned_at < coalesce((SELECT s.expired_before FROM loyalty_settings s "
-            + "WHERE s.shop_id = r.shop_id), '-infinity'::timestamptz))";
-    private static final String OPEN_LOCKED = OPEN + " FOR UPDATE";
+    /** A reward's end (V325), of loyalty_rewards r and its salon's loyalty_settings s. */
+    static final String ENDS = "loyalty_reward_end(r.good_until, r.earned_at, s.expired_before, s.pro_until)";
+
+    private static final String REWARD = "SELECT r.id, r.shop_id, r.who, r.percent, r.status, r.earned_at, "
+            + "r.appointment_id, " + ENDS + " AS ends FROM loyalty_rewards r "
+            + "LEFT JOIN loyalty_settings s ON s.shop_id = r.shop_id ";
+    private static final String OPEN = REWARD + "WHERE r.shop_id = ? AND r.who = ? AND r.status <> 'USED'";
+    private static final String OPEN_LOCKED = OPEN + " FOR UPDATE OF r";
 
     /** A new reward; false when the customer has one open already (the open one stays). */
     public boolean earn(UUID shopId, String who, int percent, Instant now) {
@@ -185,24 +267,18 @@ public class LoyaltyStore {
     }
 
     /**
-     * Kavya's rewardEnds: for each of these visits holding a reward (HELD), when that reward stops being valid: the
-     * salon's expired_before when it was earned before it (expired already: a cancel never gives it back), else 30
-     * days after the salon left Pro (pro_until); visits whose reward has no end set (the salon on Pro) aren't in the
-     * map. One indexed read, only for visits priced with a reward.
+     * Kavya's rewardEnds: for each of these visits holding a reward (HELD), when that reward stops being good; visits
+     * whose reward has no end set (loyalty runs) aren't in the map. One indexed read, only for visits priced with one.
      */
     public java.util.Map<UUID, Instant> heldEnds(java.util.Collection<UUID> appointmentIds) {
         java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
         if (appointmentIds.isEmpty()) {
             return out;
         }
-        jdbc.query("""
-                SELECT r.appointment_id,
-                       CASE WHEN s.expired_before IS NOT NULL AND r.earned_at < s.expired_before THEN s.expired_before
-                            WHEN s.pro_until IS NOT NULL THEN s.pro_until + ?::interval END AS ends
-                FROM loyalty_rewards r LEFT JOIN loyalty_settings s ON s.shop_id = r.shop_id
-                WHERE r.status = 'HELD' AND r.appointment_id = ANY(?)""", ps -> {
-                    ps.setString(1, HONOUR.toSeconds() + " seconds");
-                    ps.setArray(2, ps.getConnection().createArrayOf("uuid", appointmentIds.toArray()));
+        jdbc.query("SELECT r.appointment_id, " + ENDS + " AS ends FROM loyalty_rewards r "
+                + "LEFT JOIN loyalty_settings s ON s.shop_id = r.shop_id "
+                + "WHERE r.status = 'HELD' AND r.appointment_id = ANY(?)", ps -> {
+                    ps.setArray(1, ps.getConnection().createArrayOf("uuid", appointmentIds.toArray()));
                 }, rs -> {
                     Instant ends = instant(rs, "ends");
                     if (ends != null) {
@@ -214,15 +290,13 @@ public class LoyaltyStore {
 
     /** The reward held by this visit, if any, read only (no lock). */
     public Optional<Reward> heldReadOnly(UUID appointmentId) {
-        return jdbc.query("SELECT id, shop_id, who, percent, status, earned_at, appointment_id FROM loyalty_rewards "
-                + "WHERE appointment_id = ? AND status = 'HELD'", LoyaltyStore::reward, appointmentId).stream()
-                .findFirst();
+        return jdbc.query(REWARD + "WHERE r.appointment_id = ? AND r.status = 'HELD'", LoyaltyStore::reward,
+                appointmentId).stream().findFirst();
     }
 
     /** The reward held by this visit, if any, under its row's lock. */
     public Optional<Reward> heldBy(UUID appointmentId) {
-        return jdbc.query("SELECT id, shop_id, who, percent, status, earned_at, appointment_id FROM loyalty_rewards "
-                        + "WHERE appointment_id = ? AND status = 'HELD' FOR UPDATE",
+        return jdbc.query(REWARD + "WHERE r.appointment_id = ? AND r.status = 'HELD' FOR UPDATE OF r",
                 LoyaltyStore::reward, appointmentId).stream().findFirst();
     }
 
@@ -232,28 +306,14 @@ public class LoyaltyStore {
     }
 
     /**
-     * A held reward back to EARNED: its visit was cancelled or missed, or priced again without it. One earned before
-     * the salon's expired_before (back on Pro after its 30 days closed: onPro) is deleted instead, with the visits
-     * that earned it (Siddharth's F2: an expired reward never comes back; its booking kept its price while it went
-     * ahead). Rewards, then visits (the one lock order: settings, rewards, visits). True when it was held.
+     * A held reward back: its visit was cancelled or missed, or priced again without it (loyalty_return, V325, which the
+     * cancel's trigger uses too). Back to EARNED with the end it had; expired while loyalty is on again: deleted, with the
+     * visits that earned it (Siddharth's F2); a booking the salon cancelled ({@code bySalon}) after the reward's last
+     * day: good for 30 more days. True when it was held.
      */
-    public boolean giveBack(UUID rewardId) {
-        Integer gone = jdbc.queryForObject("""
-                WITH gone AS (
-                    DELETE FROM loyalty_rewards r USING loyalty_settings s
-                    WHERE r.id = ? AND r.status = 'HELD' AND s.shop_id = r.shop_id AND r.earned_at < s.expired_before
-                    RETURNING r.shop_id, r.who, r.earned_at
-                ), visits AS (
-                    DELETE FROM loyalty_visits v USING gone g
-                    WHERE v.shop_id = g.shop_id AND v.who = g.who AND v.counted_at <= g.earned_at
-                    RETURNING 1
-                )
-                SELECT count(*) FROM gone""", Integer.class, rewardId);
-        if (gone != null && gone > 0) {
-            return true;
-        }
-        return jdbc.update("UPDATE loyalty_rewards SET status = 'EARNED', appointment_id = NULL, staff_id = NULL, "
-                + "off_paise = NULL WHERE id = ? AND status = 'HELD'", rewardId) == 1;
+    public boolean giveBack(UUID rewardId, boolean bySalon, Instant now) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT loyalty_return(?, ?, ?)", Boolean.class, rewardId,
+                bySalon, at(now)));
     }
 
     /** A held reward used: its visit was done. */
@@ -269,6 +329,7 @@ public class LoyaltyStore {
     public List<Settled> heldAndOver(int limit) {
         return jdbc.query("""
                 SELECT r.id, r.appointment_id, r.shop_id, r.who, a.status,
+                       a.kind = 'BOOKING' AND a.status = 'CANCELLED_BY_SALON' AS by_salon,
                        (a.starts_at AT TIME ZONE 'Asia/Kolkata')::date AS day
                 FROM loyalty_rewards r JOIN appointments a ON a.id = r.appointment_id
                 WHERE r.status = 'HELD' AND a.status IN ('COMPLETED', 'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON',
@@ -276,7 +337,7 @@ public class LoyaltyStore {
                 ORDER BY r.earned_at LIMIT ? FOR UPDATE OF r SKIP LOCKED
                 """, (rs, n) -> new Settled(rs.getObject("id", UUID.class), rs.getObject("appointment_id", UUID.class),
                 rs.getObject("shop_id", UUID.class), rs.getString("who"), rs.getString("status"),
-                rs.getObject("day", LocalDate.class)), limit);
+                rs.getObject("day", LocalDate.class), rs.getBoolean("by_salon")), limit);
     }
 
     /**
@@ -292,7 +353,8 @@ public class LoyaltyStore {
                        (a.starts_at AT TIME ZONE 'Asia/Kolkata')::date AS day,
                        EXISTS (SELECT 1 FROM appointment_services s WHERE s.appointment_id = x.appointment_id
                                AND coalesce(s.list_price_paise, s.price_paise) > 0) AS priced,
-                       EXISTS (SELECT 1 FROM loyalty_rewards r WHERE r.appointment_id = x.appointment_id) AS reward
+                       EXISTS (SELECT 1 FROM loyalty_rewards r WHERE r.appointment_id = x.appointment_id) AS reward,
+                       LEAST(x.completed_at, a.ends_at) AS done_at
                 FROM (
                     (SELECT f.appointment_id, f.shop_id, 'U' || f.customer_id::text AS who, f.completed_at
                      FROM visit_follow_ups f
@@ -309,7 +371,7 @@ public class LoyaltyStore {
                 ORDER BY x.completed_at, x.appointment_id LIMIT ?
                 """, (rs, n) -> new Done(rs.getObject("appointment_id", UUID.class), rs.getObject("shop_id", UUID.class),
                 rs.getString("who"), instant(rs, "completed_at"), rs.getObject("day", LocalDate.class),
-                rs.getBoolean("priced"), rs.getBoolean("reward")),
+                rs.getBoolean("priced"), rs.getBoolean("reward"), instant(rs, "done_at")),
                 at(from), at(until), limit, at(from), at(until), limit, limit);
     }
 
@@ -415,14 +477,16 @@ public class LoyaltyStore {
      * LoyaltyJob (in LongStatements' longer limit): up to {@code limit} of the salon's EARNED rewards earned before
      * {@code before} deleted, each with the visits that earned it (the customer's, counted up to its earning), in one
      * statement, so the count never reads those visits again. Rewards then visits (the one lock order); a reward row
-     * another transaction holds is skipped (SKIP LOCKED) and goes in a later round. Returns how many rewards went.
+     * another transaction holds is skipped (SKIP LOCKED) and goes in a later round. One still good for a while, as the
+     * salon cancelled its booking (good_until), stays until that is over. Returns how many rewards went.
      */
-    public int expireBatch(UUID shopId, Instant before, int limit) {
+    public int expireBatch(UUID shopId, Instant before, Instant now, int limit) {
         Integer n = jdbc.queryForObject("""
                 WITH gone AS (
                     DELETE FROM loyalty_rewards r WHERE r.ctid = ANY(ARRAY(
                         SELECT x.ctid FROM loyalty_rewards x
                         WHERE x.shop_id = ? AND x.status = 'EARNED' AND x.earned_at < ?
+                          AND (x.good_until IS NULL OR x.good_until <= ?)
                         LIMIT ? FOR UPDATE SKIP LOCKED))
                       AND r.status = 'EARNED'
                     RETURNING r.who, r.earned_at
@@ -431,7 +495,7 @@ public class LoyaltyStore {
                     WHERE v.shop_id = ? AND v.who = g.who AND v.counted_at <= g.earned_at
                     RETURNING 1
                 )
-                SELECT count(*) FROM gone""", Integer.class, shopId, at(before), limit, shopId);
+                SELECT count(*) FROM gone""", Integer.class, shopId, at(before), at(now), limit, shopId);
         return n == null ? 0 : n;
     }
 
@@ -444,6 +508,70 @@ public class LoyaltyStore {
         return jdbc.update("UPDATE loyalty_settings s SET expired_before = NULL WHERE s.shop_id = ? "
                 + "AND s.expired_before = ? AND NOT EXISTS (SELECT 1 FROM loyalty_rewards r WHERE r.shop_id = s.shop_id "
                 + "AND r.status <> 'USED' AND r.earned_at < s.expired_before)", shopId, at(before)) == 1;
+    }
+
+    // ---------- telling who holds a reward (LoyaltyEndsJob) ----------
+
+    /** An app customer whose earned reward has a last day now. */
+    public record ToTell(UUID rewardId, UUID userId, int percent, Instant ends, boolean stopped) {
+    }
+
+    /**
+     * Up to {@code limit} salons, after {@code afterShop} (null: from the first), whose loyalty ended at or before
+     * {@code endedBy} and that have an app customer with an earned reward, still good at {@code now}, who wasn't told.
+     */
+    public List<UUID> endedToTell(Instant endedBy, Instant now, UUID afterShop, int limit) {
+        return jdbc.queryForList("SELECT s.shop_id FROM loyalty_settings s WHERE s.pro_until <= ? AND s.pro_until > ? "
+                        + "AND (?::uuid IS NULL OR s.shop_id > ?::uuid) AND EXISTS (SELECT 1 FROM loyalty_rewards r "
+                        + "WHERE r.shop_id = s.shop_id AND " + TO_TELL + ") ORDER BY s.shop_id LIMIT ?", UUID.class,
+                at(endedBy), at(now.minus(TELL_FOR)), afterShop, afterShop, at(now), limit);
+    }
+
+    /** A salon's cancel can give a reward 30 more days long after loyalty ended; nobody books this far ahead. */
+    private static final java.time.Duration TELL_FOR = java.time.Duration.ofDays(180);
+
+    /** ix_loyalty_rewards_to_tell (V326) and still good. One parameter: now. */
+    private static final String TO_TELL = "r.status = 'EARNED' AND r.ends_told_at IS NULL AND r.who LIKE 'U%' AND "
+            + ENDS + " > ?";
+
+    /**
+     * Up to {@code limit} of the salon's customers to tell, each reward locked (one in use is skipped: it is told later, if it
+     * is given back). Nobody when loyalty is on again: the salon's row is held, so switching it on waits for the caller.
+     */
+    public List<ToTell> toTell(UUID shopId, Instant now, int limit) {
+        List<UUID> ended = jdbc.queryForList("SELECT shop_id FROM loyalty_settings WHERE shop_id = ? "
+                + "AND pro_until IS NOT NULL FOR SHARE", UUID.class, shopId);
+        if (ended.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("SELECT r.id, substr(r.who, 2)::uuid AS user_id, r.percent, " + ENDS + " AS ends, "
+                        + "EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = substr(r.who, 2)::uuid "
+                        + "AND x.shop_id = r.shop_id AND x.stopped_at IS NOT NULL) AS stopped "
+                        + "FROM loyalty_rewards r JOIN loyalty_settings s ON s.shop_id = r.shop_id WHERE r.shop_id = ? AND "
+                        + TO_TELL + " ORDER BY r.who LIMIT ? FOR UPDATE OF r SKIP LOCKED",
+                (rs, n) -> new ToTell(rs.getObject("id", UUID.class), rs.getObject("user_id", UUID.class),
+                        rs.getInt("percent"), instant(rs, "ends"), rs.getBoolean("stopped")), shopId, at(now), limit);
+    }
+
+    /** Which of these rewards have no last day to tell any more: used, held by a booking, over, or loyalty is on again. */
+    public java.util.Set<UUID> nothingToTell(java.util.Collection<UUID> rewardIds, Instant now) {
+        if (rewardIds.isEmpty()) {
+            return java.util.Set.of();
+        }
+        return new java.util.HashSet<>(jdbc.query("SELECT t.id FROM unnest(?::uuid[]) AS t(id) WHERE NOT EXISTS (SELECT 1 "
+                + "FROM loyalty_rewards r JOIN loyalty_settings s ON s.shop_id = r.shop_id WHERE r.id = t.id "
+                + "AND r.status = 'EARNED' AND s.pro_until IS NOT NULL AND " + ENDS + " > ?)", ps -> {
+                    ps.setArray(1, ps.getConnection().createArrayOf("uuid", rewardIds.toArray()));
+                    ps.setObject(2, at(now));
+                }, (rs, n) -> rs.getObject(1, UUID.class)));
+    }
+
+    /** These rewards' customers were told, or aren't to be: once per reward, ever. */
+    public void told(java.util.Collection<UUID> rewardIds, Instant now) {
+        jdbc.update("UPDATE loyalty_rewards SET ends_told_at = ? WHERE id = ANY (?)", ps -> {
+            ps.setObject(1, at(now));
+            ps.setArray(2, ps.getConnection().createArrayOf("uuid", rewardIds.toArray()));
+        });
     }
 
     // ---------- keeping only what is needed ----------
@@ -512,12 +640,13 @@ public class LoyaltyStore {
     /**
      * What the customer app's free times show of loyalty (Pooja's H2), in one read: the salon's settings (null
      * without a row; expiredBefore: onPro's), the customer's EARNED reward (null without one; whether it is still
-     * given is Loyalty.shown's one rule) and their counted visits after their last reward, newest first, at most
+     * given is Loyalty.shown's one rule; rewardGoodUntil: its own end, if it has one; rewardEnds: its end) and their counted visits after their last reward, newest first, at most
      * {@code limit}.
      */
     public record FreeTimesRead(Integer every, Integer percent, Instant proFrom, Instant proUntil,
                                 Instant expiredBefore, Integer rewardPercent, Instant rewardEarnedAt,
-                                Instant lastEarned, List<Counted> visits) {
+                                Instant rewardGoodUntil, Instant rewardEnds, Instant lastEarned,
+                                List<Counted> visits) {
 
         public FreeTimesRead {
             visits = List.copyOf(visits);
@@ -529,7 +658,7 @@ public class LoyaltyStore {
                 WITH s AS (SELECT every_visit, percent, pro_from, pro_until, expired_before FROM loyalty_settings
                            WHERE shop_id = ?),
                      le AS (SELECT max(earned_at) AS at FROM loyalty_rewards WHERE shop_id = ? AND who = ?),
-                     r AS (SELECT percent, earned_at FROM loyalty_rewards
+                     r AS (SELECT percent, earned_at, good_until FROM loyalty_rewards
                            WHERE shop_id = ? AND who = ? AND status = 'EARNED' LIMIT 1),
                      v AS (SELECT counted_at, reward FROM loyalty_visits WHERE shop_id = ? AND who = ?
                            AND counted_at > coalesce((SELECT at FROM le), '-infinity'::timestamptz)
@@ -538,6 +667,9 @@ public class LoyaltyStore {
                        (SELECT pro_from FROM s) AS pro_from, (SELECT pro_until FROM s) AS pro_until,
                        (SELECT expired_before FROM s) AS expired_before,
                        (SELECT percent FROM r) AS reward_percent, (SELECT earned_at FROM r) AS reward_earned_at,
+                       (SELECT good_until FROM r) AS reward_good_until,
+                       (SELECT loyalty_reward_end(r.good_until, r.earned_at, s.expired_before, s.pro_until)
+                        FROM r LEFT JOIN s ON true) AS reward_ends,
                        (SELECT at FROM le) AS last_earned,
                        ARRAY(SELECT counted_at FROM v ORDER BY counted_at DESC) AS visit_at,
                        ARRAY(SELECT reward FROM v ORDER BY counted_at DESC) AS visit_reward""",
@@ -552,6 +684,7 @@ public class LoyaltyStore {
                     return new FreeTimesRead((Integer) rs.getObject("every_visit"), (Integer) rs.getObject("percent"),
                             instant(rs, "pro_from"), instant(rs, "pro_until"), instant(rs, "expired_before"),
                             (Integer) rs.getObject("reward_percent"), instant(rs, "reward_earned_at"),
+                            instant(rs, "reward_good_until"), instant(rs, "reward_ends"),
                             instant(rs, "last_earned"), List.copyOf(visits));
                 }, shopId, shopId, who, shopId, who, shopId, who, limit);
     }
@@ -621,7 +754,7 @@ public class LoyaltyStore {
     private static Reward reward(ResultSet rs, int n) throws SQLException {
         return new Reward(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class), rs.getString("who"),
                 rs.getInt("percent"), rs.getString("status"), instant(rs, "earned_at"),
-                rs.getObject("appointment_id", UUID.class));
+                rs.getObject("appointment_id", UUID.class), instant(rs, "ends"));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

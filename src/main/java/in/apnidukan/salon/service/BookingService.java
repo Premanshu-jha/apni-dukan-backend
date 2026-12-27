@@ -498,7 +498,7 @@ public class BookingService {
                 current.stoppedAt(now),
                 // Kavya: the customer's earned reward here, before picking services (one read, this page only)
                 !known ? null : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
-                        .map(r -> new RewardShown(r.percent())).orElse(null), card.category(), card.level(),
+                        .map(r -> new RewardShown(r.percent(), Loyalty.lastDay(r.ends()))).orElse(null), card.category(), card.level(),
                 looks.brand() == null ? null : new BrandShown(looks.brand().name(),
                         looks.brand().branchName(), looks.brand().branches()),
                 rooms.stream().map(inside::get).toList(),
@@ -768,9 +768,9 @@ public class BookingService {
             slots.add(Slot.of(t, t.minus(LATE_CANCEL), priced, rewarded));
         }
         return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(), slots, days,
-                reward.map(r -> new in.apnidukan.salon.api.BookingResponses.RewardShown(r.percent())).orElse(null),
+                reward.map(r -> new RewardShown(r.percent(), Loyalty.lastDay(r.ends()))).orElse(null),
                 freeTimes == null ? null : freeTimes.rule().orElse(null), List.copyOf(offerPrices),
-                List.copyOf(rewardPrices));
+                List.copyOf(rewardPrices), freeTimes == null ? null : freeTimes.ended().orElse(null));
     }
 
     /**
@@ -1275,7 +1275,7 @@ public class BookingService {
         // be carried to any time by moving); a loyalty reward it holds stays when it still gives the lower total, else
         // it is given back for the next visit (Loyalty.reprice)
         List<BookedService> repriced = loyalty.reprice(a.id(),
-                SalonOffer.price(listPrices(booked), current.setup().offersFrom(date), newStart));
+                SalonOffer.price(listPrices(booked), current.setup().offersFrom(date), newStart), now);
         long total = repriced.stream().mapToLong(BookedService::pricePaise).sum();
         if (expectedPricePaise != null && expectedPricePaise != total) {
             throw new ApiException(HttpStatus.CONFLICT, "PRICE_CHANGED",   // everything here is undone
@@ -1749,7 +1749,7 @@ public class BookingService {
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
                             && !a.shopId().equals(worksAt) && !ratedRecently.contains(a.id()) ? rateUntil(a) : null,
-                    false, rewardEnds.get(a.id()),
+                    false, rewardEnds.get(a.id()), Loyalty.lastDay(rewardEnds.get(a.id())),
                     shown(a, barbers.get(a.staffId()), formers, ahead(a) ? photos : Map.of()),
                     a.requestedStaffId() == null ? null : a.askedForIsGone() ? new BarberShown(a.requestedStaffId(), a.askedName(), null,
                             a.askedPerson() == null ? 1 : a.askedPerson()) : shown(a, barbers.get(a.requestedStaffId()), formers, Map.of()),
