@@ -3229,15 +3229,15 @@ cheaper (else `loyaltyKept: true`, the reward stays). The backend works the mone
 a typed number come from `POST /salon/walk-ins/prices`. A reward
 priced into a visit is HELD by it under its row's lock (two walk-ins at once never share one), USED when the visit is
 done, given back when it is cancelled or missed. Leaving Pro (the hourly check, or any loyalty read): nothing new
-counts, earned rewards are given for 30 days from the moment the plan changed (`PlanRules.proEndedAt`: the trial's
-end while no paid month is recorded after it, the paid month's or the grace's end; the moment it was noticed
-when the subscription can't say, e.g. a paid month after the trial, or Google Play), to the same clock time 30 days later. Then every earned reward expires
+counts, earned rewards are given for 30 days from the end of the India day the plan changed (`PlanRules.proEndedAt`: the trial's
+end while no paid month is recorded after it, the paid month's or the grace's end; the day it was noticed
+when the subscription can't say, e.g. a paid month after the trial, or Google Play), so it is good all of its last day. Then every earned reward expires
 (whenever it was earned: nobody earns off Pro): not given, not brought back if the salon comes back to Pro later, and
 not given back if a booking priced with it is cancelled or missed (it is deleted; a booking that goes ahead keeps its
 price). Coming back marks them in one row (`loyalty_settings.expired_before`, V245: `LoyaltyStore.onPro`, O(1), so a
 big salon's booking never waits for it); every read treats them as expired (one rule: `Loyalty.shown`), and
 `LoyaltyJob` deletes them with the visits that earned them, 5,000 a transaction (Siddharth's review, 18 Dec 2026).
-The expiry's deletes are not undone by a rollback, on purpose. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
+The expiry's deletes are not undone by a rollback, on purpose. The owner can switch it off: "Loyalty off and on" below. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
 
 **Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
 `LOYALTY`, `LIST`) and, on a `LOYALTY` line, `loyaltyPercent` (read from the reward the visit holds or used, on every
@@ -3305,6 +3305,48 @@ Dashboard read at once per server: Siddharth, 17 Dec 2026).
 `salon_summary_sent`/`done` kind gains `WEEKLY`, `salon_summary_settings.weekly` (default on); `tickets.pro`,
 `callback_at`, `callback_done_at`; V37's check relaxed (NOT VALID, then validated). V141 builds three indexes
 CONCURRENTLY. No new setting or secret.
+
+### Loyalty off and on (V325, V326; deploy the backend first; old apps keep working)
+
+Every 6th visit 50% off is the salon's own money, so its owner can switch it off, and on again (`PUT /salon/loyalty/switch`, Pro and
+the trial; helpers read it). Off is what leaving Pro always was: nothing new counts, an earned reward is good for 30 days, then it ends.
+
+- **Its own field, asked before the plan** (`loyalty_settings.off_from`, `off_until`; `Loyalty.standing`). No plan change switches it on or
+  starts new 30 days: `pro_until` is the one start of them, whatever ended loyalty first. A second tap changes nothing.
+- **Whole days.** `pro_until` is the India midnight that closes the day: switched off (or left Pro) on 27 December, a reward is good until
+  26 January, all day. Every answer has that day (`lastDay`, `rewardLastDay`); an app never works it out from a moment.
+- **Visits stand still.** One done while it is off never counts, also when it is read after "on"; one whose services were over before the tap
+  counts, also when the automatic end notes it later (`Done.doneAt`). On again within the 30 days: rewards are normal again. After them: they
+  are gone, with the visits that earned them, as after a return to Pro. `countedSince` is null when older visits go on.
+- **A booking made with a reward keeps its price**, whenever the visit is. Cancelled before the last day is over, the reward comes back. After it: only
+  when **the salon** cancelled, and then for 30 more days (`loyalty_rewards.good_until`), also if loyalty is on again by then. One rule in SQL
+  for the cancel's trigger and for Java: `loyalty_return`, `loyalty_reward_end`.
+- **`BOOKING_LOYALTY_ENDS`** (`LoyaltyEndsJob`): each app customer with an earned reward is told its last day, once per reward
+  (`ends_told_at`), from 10 AM the next day, also when Pro or the trial ends. Not told: whoever has it in a booking (told if it comes back),
+  whoever stopped that salon's messages, anybody once loyalty is on again; asked again just before it goes (`SalonStopCheck`). It waits
+  while customers can't book there. At most `LOYALTY_MESSAGES_PER_ROUND` (600) wait at a time, after messages about bookings; one that missed the day goes at 10 AM.
+  Walk-ins can't be reached: the owner tells them.
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/loyalty` | also `off`, `lastDay`, `lastDayIfOff`; while off `available` is false, with the rule and the rewards given | partner app: the switch and its sheet |
+| `PUT /salon/loyalty/switch` `{on, every, percent}` | new; answers as GET. 400 `VALIDATION_FAILED`, 403 `OWNER_ONLY`, 409 `PLAN_FEATURE` | the numbers only with `on: true` |
+| `PUT /salon/loyalty` while off | 409 `LOYALTY_OFF`, nothing saved | read the screen again |
+| `POST /salon/walk-ins/prices` | `phone` may be left out; also `loyaltyCounts` | one call with and without a number; "this visit counts" only when true |
+| `POST /salon/loyalty/number`, `GET /salon/customers/{id}/loyalty` | `reward.lastDay`; the second answers 200 with `off: true` while off | - |
+| `GET /salons/{id}` `myReward`, `GET /salons/{id}/availability` `reward` | also `lastDay`, left out without one | customer app: "Book in the app by …" |
+| `GET /salons/{id}/availability` | also `loyaltyEnded`, for 90 days | customer app: its two lines |
+| every booking | also `rewardLastDay` | customer app: the cancel sheet |
+
+**Known gaps.** The salon cancels ON the reward's last day: only the rest of that day is left. No message says that a reward is back for 30 days.
+A trial that ends unpaid: the message goes out while the salon still takes bookings (3 days of grace); after that customers can't
+find it, so the reward can't be used unless the owner pays. A reward earned in the app is not found at the counter by the number: a number said
+aloud is no proof of who it is, and an answer for any number would tell a barber who has an account here. It would take her own yes (as the start
+code of a booking) and a word to her when it is used. Switched off, on and off again within the minute or two before a visit is read: only the last time is known.
+
+**Rollback.** An older server doesn't know the switch: a switched-off salon on Pro counts again at its next booking or walk-in. Before going back,
+`SELECT shop_id FROM loyalty_settings WHERE off_from IS NOT NULL AND off_until IS NULL;` and tell those owners. Forward again it is off as before, and
+the hourly check starts its 30 days anew.
 
 ### Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration, no app change)
 
@@ -6519,6 +6561,10 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 **V318, V319** (reported photos stay until we decide; words taken off): two nullable or constant columns, a check and an index on the still empty
 `salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
 a customer: it stays hidden), and removing it there takes it from our team's list.
+
+**V325, V326** (loyalty off and on): nullable columns on `loyalty_settings` and `loyalty_rewards`, two functions and the cancel trigger's
+function; no rewrite. V325 also moves the running 30 days of salons that left Pro to the end of that India day (one row a salon). V326 builds two
+indexes CONCURRENTLY (see above if it fails).
 
 **V324** (which person a profile is): a new, empty table, a column with a constant default on `salon_staff`, nullable ones on its history and on `appointments`; no rewrite. It takes both busy tables at once or neither, a fifth of a second at a time, so an open read holds no booking up. Rolled back, an older server ignores
 them: a name changed there doesn't move the number, so after going forward ask the owners who changed a name meanwhile.

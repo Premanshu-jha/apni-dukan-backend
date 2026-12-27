@@ -247,6 +247,10 @@ the owner.": never "got a no", decided 17 Dec 2026) and `SALON_LEAVE_CLOSED` (ba
 
 ## 4. Loyalty (Pro) — built (stream C, `feat/grow-pro-c`)
 
+**Since V325 the owner can switch it off and on, and every reward that has a last day says it:** README, "Loyalty off and
+on" (`PUT /salon/loyalty/switch`, `lastDay`, `loyaltyEnded`, `rewardLastDay`). "30 days after Pro" below is 30 whole days after
+loyalty ended, whichever way.
+
 Rule (Premanshu): every 6th visit 50% off by default; the owner changes the two numbers (4–10 visits, 10–100%). A
 visit counts once it is done (completed, with a priced service), one a day per customer (the India date of its start),
 online customers by their account, walk-ins only by their number, only while the salon is on Pro, from the day it is
@@ -261,7 +265,7 @@ and visits stop counting.
 ### 4.1 `GET /api/v1/salon/loyalty`, `PUT /api/v1/salon/loyalty`
 
 GET: owner and helpers (barbers 403 `NOT_ALLOWED`); PUT: owner (helpers 403 `OWNER_ONLY`), Pro only (409
-`PLAN_FEATURE`). Not on Pro: GET answers `"available": false` and every other field null.
+`PLAN_FEATURE`), not while switched off (409 `LOYALTY_OFF`). Not on Pro: GET answers `"available": false` and every other field null.
 
 ```json
 {
@@ -355,7 +359,7 @@ visit.
 - **The salon's loyalty rule in the customer app** (Pooja's H2; optional, older apps ignore it): the same free times
   carry `"loyalty": {"every": 6, "percent": 50, "count": 4, "countedSince": "2026-12-01"}` while the salon's loyalty
   counts (on Pro), else `null`; `countedSince` (optional, Kavya): the India day this customer's count started there,
-  the later of the salon's start on Pro and their last reward
+  the later of the salon's start on Pro and their last reward; null when visits from before that start count on
   (also in the 30 days after Pro, when nothing new counts, while moving a booking, and at a Pro salon where loyalty
   hasn't run yet: its first booking or walk-in priced starts it). Read in the same one read as `reward`. `every` and `percent` are the
   salon's rule (`PUT /salon/loyalty`), for "Every {every}th visit: {percent}% off"; `count` is this customer's visits
