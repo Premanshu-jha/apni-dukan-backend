@@ -428,6 +428,16 @@ public class TicketService {
         return t;
     }
 
+    /**
+     * "Tell me when one opens" in the app's own words: the app has answered it ("We'll write to you here when a salon opens near you"), so no
+     * email promises a day.
+     */
+    Ticket openAnswered(String subject, UUID requesterId, String email, String text, String about, Instant now) {
+        Ticket t = made(TicketSource.CUSTOMER, subject, requesterId, email, null, text, 0, null, true, about, now);
+        store.addEvent(t.id(), null, "ACK_IN_APP", "Told in the app: we write to them there when a salon opens near them", now);
+        return t;
+    }
+
     /** The ticket with its first message, given to someone; nobody is told anything yet. */
     private Ticket made(TicketSource source, String subject, UUID requesterId, String email, String name, String text, int attachments,
                         String messageId, boolean verified, String about, Instant now) {
@@ -1388,8 +1398,8 @@ public class TicketService {
     }
 
     /**
-     * @param status     OPEN: she waits for our answer. WAITING: answered, no salon yet. RESOLVED: told, done
-     * @param words      what she wrote, with the place; null once forgotten
+     * @param status     OPEN: she waits for our answer. WAITING: no salon yet (answered, or nothing to answer). RESOLVED: told, done
+     * @param words      what she wrote, with the place until she was told; null once forgotten
      * @param answeredAt when we last wrote to her on it; null: never
      */
     public record TellMeRequest(UUID id, String number, TicketStatus status, String requester, String words, Instant askedAt,

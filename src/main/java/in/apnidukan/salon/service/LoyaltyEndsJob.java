@@ -29,15 +29,16 @@ import java.util.UUID;
 
 /**
  * Loyalty ended at a salon (its owner switched it off, or it left Pro or the trial): each app customer with an earned
- * reward there is told its last day, once per reward (loyalty_rewards.ends_told_at, V325), from 10 AM the next day (Kabir's
+ * reward there is told its last day, once each time loyalty ends (loyalty_rewards.ends_told_at, V325), from 10 AM the next day (Kabir's
  * M1). We promised them that reward; without a word they would lose it.
  * <ul>
  *   <li>Not told: a reward held by a booking (told if it comes back and has days left), a used one, nobody once loyalty is on
  *       again, and nobody who stopped all messages from that salon. All of it is asked again just before each message goes
  *       (SalonStopCheck).</li>
  *   <li>While customers can't book there (paused, not paid, hidden, no number to call) it waits: "book in the app" wouldn't
- *       be true. So it does while the salon hasn't paid for a month yet and would be hidden before the last day (Pooja, 27 Dec):
- *       it goes once a payment is in, if the reward is still good then; never when that payment is for Pro, or never comes.</li>
+ *       be true. So it does while the salon hasn't paid for a month yet and would be hidden within {@link #TIME_TO_USE_IT} (Pooja,
+ *       27 Dec): it goes once a payment is in, if the reward is still good then; never when that payment is for Pro, or never
+ *       comes. With more days than that left she has time to use it, and hears of it.</li>
  *   <li>Not told: a customer whose own online booking is paused beyond the last day.</li>
  *   <li>Many salons may end on one day: at most app.loyalty.messages-per-round (600) of these wait to be sent at any time,
  *       and the sender takes messages about bookings first. What isn't reached by 8 PM goes on the next morning.</li>
@@ -52,6 +53,8 @@ public class LoyaltyEndsJob {
     public static final String TYPE = "BOOKING_LOYALTY_ENDS";
     static final LocalTime FROM = LocalTime.of(10, 0);
     static final LocalTime UNTIL = LocalTime.of(20, 0);
+    /** So long customers must still be able to book there, or the message waits. */
+    static final Duration TIME_TO_USE_IT = Duration.ofDays(10);
     /** Customers of one salon told in one transaction. */
     static final int SLICE = 100;
     private static final int SALONS = 200;
@@ -160,8 +163,8 @@ public class LoyaltyEndsJob {
         }
         Optional<LoyaltyStore.Settings> loyalty = store.settings(shop).filter(s -> s.proUntil() != null);
         if (loyalty.isEmpty() || !loyalty.get().off() && features.pro(shop)
-                || features.hiddenUnlessPaid(shop).filter(loyalty.get().proUntil().plus(Loyalty.HONOUR)::isAfter).isPresent()) {
-            return Slice.NOTHING;   // on again, not noted yet; or nobody knows whether they can book until that day
+                || features.hiddenUnlessPaid(shop).filter(now.plus(TIME_TO_USE_IT)::isAfter).isPresent()) {
+            return Slice.NOTHING;   // on again, not noted yet; or nobody knows whether they can still book in some days
         }
         List<ToTell> due = store.toTell(shop, now, most);
         if (due.isEmpty()) {

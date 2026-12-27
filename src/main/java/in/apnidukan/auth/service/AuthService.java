@@ -1120,14 +1120,20 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         sendSms(to, () -> sms.sendOtp(user.getPhone(), code));
     }
 
-    /** What the person should know before deleting: until when online booking stays paused for the number (null: it isn't). */
-    public record BeforeDeleting(Instant bookingPausedUntil) {
+    /** What the person should know before deleting: until when online booking stays paused for the number (null: it isn't), and
+     * that day in India, for "until {day}". */
+    public record BeforeDeleting(Instant bookingPausedUntil, java.time.LocalDate bookingPausedUntilDay) {
+
+        static BeforeDeleting of(Instant until) {
+            return new BeforeDeleting(until, until == null ? null : until.minusNanos(1).atZone(java.time.ZoneId.of("Asia/Kolkata"))
+                    .toLocalDate());
+        }
     }
 
     public BeforeDeleting beforeDeleting(UUID userId) {
         me(userId);
         Instant at = Instant.now(clock);
-        return new BeforeDeleting(deletionListeners.stream().map(l -> l.pauseThatStays(userId, at)).flatMap(java.util.Optional::stream)
+        return BeforeDeleting.of(deletionListeners.stream().map(l -> l.pauseThatStays(userId, at)).flatMap(java.util.Optional::stream)
                 .max(Instant::compareTo).orElse(null));
     }
 

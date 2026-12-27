@@ -365,6 +365,34 @@ class LoyaltySwitchIntegrationTest {
         assertThat(count("loyalty_visits WHERE who = 'U" + venu + "'")).isZero();
     }
 
+    @Test
+    void aPhoneBookingTakenOffOrMovedKeepsTheRewardAsAnOnlineOneDoes() {
+        rewardOf("P" + PHONE);
+        rewardOf("P" + OTHER);
+        off();
+        CLOCK.set(india("2027-01-15T10:00"));
+        Reply suresh = byPhone(PHONE, ravi, "2027-01-20T11:00");
+        Reply other = byPhone(OTHER, imran, "2027-01-20T11:00");
+        // Two days after the reward's last day he phones to come on another day: taken off, written down again, the same price
+        CLOCK.set(india("2027-01-18T10:00"));
+        assertThat(post("/salon/appointments/" + id(suresh) + "/cancel", Map.of("reason", "Taken off"), owner).status()).isEqualTo(200);
+        assertThat(number(PHONE)).containsEntry("reward", Map.of("percent", 50, "lastDay", "2027-02-17"));
+        byPhone(PHONE, ravi, "2027-01-21T11:00");
+        // Who doesn't come has lost it, as online
+        CLOCK.set(india("2027-01-20T11:11"));
+        autoEnd.runOnce();
+        assertThat(jdbc.queryForObject("SELECT status FROM appointments WHERE id = ?", String.class, id(other))).isEqualTo("NO_SHOW");
+        assertThat(number(OTHER)).containsEntry("reward", null);
+    }
+
+    /** Priced with the reward: Rs 150 becomes Rs 75. */
+    private Reply byPhone(String phone, UUID with, String at) {
+        Reply r = call(HttpMethod.POST, "/salon/walk-ins", Map.of("serviceIds", List.of(haircut), "staffId", with.toString(), "startAt",
+                india(at).toString(), "byPhone", true, "name", "Suresh", "phone", phone, "expectedPricePaise", 7_500), owner, UUID.randomUUID());
+        assertThat(pricedAs(r)).isEqualTo("LOYALTY");
+        return r;
+    }
+
     // ---------- the message ----------
 
     @Test
@@ -404,10 +432,41 @@ class LoyaltySwitchIntegrationTest {
         assertThat(endsJob.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT title FROM notification_jobs WHERE type = ? AND user_id = ?", String.class,
                 LoyaltyEndsJob.TYPE, booked)).contains("50%").contains("16 जनवरी");
-        // Off and on and off: nobody is told twice
+        // On again and off again (twice that evening): a new last day, and both are told it, once
+        CLOCK.set(india("2026-12-19T18:00"));
+        on(null, null);
+        off();
         on(null, null);
         off();
         CLOCK.set(india("2026-12-20T10:00"));
+        assertThat(endsJob.runOnce()).isEqualTo(2);
+        assertThat(endsJob.runOnce()).isZero();
+        assertThat(jdbc.queryForList("SELECT title FROM notification_jobs WHERE type = ? AND user_id = ? ORDER BY created_at", String.class,
+                LoyaltyEndsJob.TYPE, venu)).containsExactly("Your 50% off ends on 16 January", "Your 50% off ends on 18 January");
+    }
+
+    @Test
+    void endedAgainMonthsLaterWhoStillHoldsARewardIsToldItsNewLastDay() {
+        UUID venu = person("Venu");
+        rewardOf("U" + venu);
+        off();
+        CLOCK.set(india("2026-12-18T10:00"));
+        assertThat(endsJob.runOnce()).isEqualTo(1);
+        CLOCK.set(india("2026-12-24T10:00"));
+        on(null, null);
+        assertThat(endsJob.runOnce()).isZero();
+        CLOCK.set(india("2027-06-10T12:00"));
+        assertThat(off()).containsEntry("lastDay", "2027-07-10");
+        CLOCK.set(india("2027-06-11T10:00"));
+        assertThat(endsJob.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT title FROM notification_jobs WHERE type = ? ORDER BY created_at DESC LIMIT 1", String.class,
+                LoyaltyEndsJob.TYPE)).isEqualTo("Your 50% off ends on 10 July");
+        // A day of its own, given by the salon's cancel, isn't changed by another end: she isn't told again
+        jdbc.update("UPDATE loyalty_rewards SET good_until = ?", Timestamp.from(india("2027-08-01T00:00")));
+        on(null, null);
+        CLOCK.set(india("2027-06-20T12:00"));
+        off();
+        CLOCK.set(india("2027-06-21T10:00"));
         assertThat(endsJob.runOnce()).isZero();
     }
 
@@ -518,14 +577,14 @@ class LoyaltySwitchIntegrationTest {
     }
 
     @Test
-    void switchedOffInTheTrialTheyAreToldAtOnceOnlyWhenTheLastDayComesBeforeItWouldBeHidden() {
+    void switchedOffInTheTrialTheyAreToldAtOnceWhenTenDaysAreLeftToBookThere() {
         UUID venu = person("Venu");
         rewardOf("U" + venu);
-        trialEnds(NOW.plus(Duration.ofDays(10)));   // hidden from 31 December unless he pays; the reward runs until 16 January
         off();
         CLOCK.set(india("2026-12-18T10:00"));
+        trialEnds(india("2026-12-24T09:00"));   // hidden from the 28th, 9 days and some hours away, unless he pays
         assertThat(endsJob.runOnce()).isZero();
-        trialEnds(NOW.plus(Duration.ofDays(28)));   // hidden from 18 January
+        trialEnds(india("2026-12-25T09:00"));   // from the 29th: more than 10 days, though before the reward's last day, 16 January
         assertThat(endsJob.runOnce()).isEqualTo(1);
     }
 

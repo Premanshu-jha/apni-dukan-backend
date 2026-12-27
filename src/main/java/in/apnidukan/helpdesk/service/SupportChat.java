@@ -48,9 +48,9 @@ import java.util.stream.Stream;
 @Service
 public class SupportChat {
 
-    /** Messages one person may write in an hour, here and on "My requests" together: a fast talker, not a script. */
     /** So many open "Tell me when one opens" of one person; one more is added to the newest. */
     static final int TELL_ME_OPEN = 3;
+    /** Messages one person may write in an hour, here and on "My requests" together: a fast talker, not a script. */
     static final int PER_HOUR = 60;
     /** ...and in 24 hours; fewer for someone whose email we don't know (a number alone costs a script little). */
     static final int PER_DAY = 150;
@@ -227,6 +227,8 @@ public class SupportChat {
         requireRoom(userId, perDay, clock.instant());
         // Only a message that may need somebody given to it takes the helpdesk-wide lock (as TicketService.addToMine)
         boolean tellMe = in.app() == TicketSource.CUSTOMER && TicketService.TELL_ME.equals(screen);
+        // Nothing in it to answer: the app has said that we write when a salon opens
+        boolean noAnswer = tellMe && in.readyWords() && files.isEmpty();
         Optional<Ticket> seen = goesTo(userId, tellMe, clock.instant());
         boolean mayAssign = seen.isEmpty() || !assigner.mayReceive(seen.get().assigneeId());
         if (mayAssign) {
@@ -253,20 +255,30 @@ public class SupportChat {
                 throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
                         "We're having a short problem. Try again in a few seconds.").retryAfter(1);
             }
-            t = tickets.open(in.app(), title(in, text), userId, users.verifiedEmail(userId).orElse(null), null, text,
-                    0, null, true, screen, now);
+            String email = users.verifiedEmail(userId).orElse(null);
+            // Its title is her first line: the place stands further down
+            t = noAnswer ? tickets.openAnswered(title(in, firstLine(text)), userId, email, text, screen, now)
+                    : tickets.open(in.app(), title(in, tellMe ? firstLine(text) : text), userId, email, null, text, 0, null, true, screen, now);
             if (tellMe) {
-                store.tellMe(t.id());
+                store.tellMe(t.id(), noAnswer);
             }
             outcome = Outcome.STARTED;
         } else {
             outcome = t.status() == TicketStatus.RESOLVED ? Outcome.REOPENED : Outcome.ADDED;
             tickets.addFromChat(t, userId, text, screen, now);
+            if (noAnswer && t.noDay()) {
+                store.tellMe(t.id(), true);   // another place: still nothing to answer
+            }
         }
         UUID message = store.lastMessage(t.id()).orElseThrow().id();
         chat.describe(t.id(), message, in.clientMessageId(), in.app().name(), in.topic(), in.bookingId());
         tickets.attach(t, userId, files);
         return sent(outcome, chat.byClientId(userId, in.clientMessageId()).orElseThrow(), now);
+    }
+
+    private static String firstLine(String text) {
+        int end = text.indexOf('\n');
+        return end <= 0 ? text : text.substring(0, end);
     }
 
     /** "Tell me when one opens" is a request of its own (up to {@link #TELL_ME_OPEN} open ones); anything else goes on as before. */
@@ -362,7 +374,7 @@ public class SupportChat {
 
     /** A message to write. See SupportChatController.Write for its fields. */
     public record Message(TicketSource app, UUID clientMessageId, String message, List<UUID> fileIds,
-                          SupportTopic topic, UUID bookingId, String about) {
+                          SupportTopic topic, UUID bookingId, String about, boolean readyWords) {
 
         public Message {
             fileIds = fileIds == null ? List.of() : List.copyOf(fileIds);

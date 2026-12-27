@@ -788,6 +788,102 @@ class SupportChatIntegrationTest {
                 .containsExactly(field(all.get(1), "id"), field(all.get(2), "id"));
     }
 
+    private static final String ASK = "Please tell me when a salon opens near me.\nMy area: Yapral\nLocation: 17.500, 78.540";
+
+    @Test
+    void inTheAppsOwnWordsItNeedsNoAnswerRingsNobodyAndPromisesNoDay() {
+        jdbc.update("UPDATE users SET email = 'ravi@test.in', email_verified_at = now() WHERE id = ?", ravi);
+        Reply asked = ready(ravi, ASK);
+        String request = ticket(asked);
+        assertThat(field(field(asked.body(), "request"), "dueBy")).isNull();
+        Object first = ((List<?>) field(get("/admin/tickets/tell-me", boss).body(), "requests")).get(0);
+        assertThat(field(first, "status")).isEqualTo("WAITING");
+        assertThat(field(first, "answeredAt")).isNull();
+        assertThat(field(first, "words")).isEqualTo(ASK);
+        assertThat(count("ticket_emails WHERE ticket_id = '" + request + "'")).as("no email with a day in it").isZero();
+        assertThat(ids(get("/admin/tickets?view=OPEN", boss))).doesNotContain(request);
+        CLOCK.advance(Duration.ofDays(30));
+        assertThat(ids(get("/admin/tickets?view=OVERDUE", boss))).isEmpty();
+        // Four places: the fourth joins the third and still asks nothing; words of her own do
+        ready(ravi, ASK);
+        CLOCK.advance(Duration.ofMinutes(1));
+        String third = ticket(ready(ravi, ASK));
+        assertThat(ticket(ready(ravi, ASK))).isEqualTo(third);
+        assertThat(count("tickets WHERE tell_me AND status = 'WAITING'")).isEqualTo(3);
+        assertThat(ticket(tellMe(ravi, "Is the one in Alwal open?\nLocation: 17.501, 78.541"))).isEqualTo(third);
+        assertThat(count("tickets WHERE status = 'OPEN' AND id = '" + third + "'")).isEqualTo(1);
+    }
+
+    @Test
+    void thePlaceIsErasedOnceSheWasTold() {
+        jdbc.update("UPDATE users SET email = 'ravi@test.in', email_verified_at = now() WHERE id = ?", ravi);
+        String request = ticket(tellMe(ravi, ASK));
+        String other = ticket(tellMe(ravi, ASK));
+        assertThat(count("ticket_emails WHERE body LIKE '%17.500, 78.540%'")).as("our email repeats her words").isEqualTo(2);
+        answer(request, "We'll write to you here.", false);
+        assertThat(count("ticket_messages WHERE ticket_id = '" + request + "' AND body = '" + ASK + "'")).isEqualTo(1);
+        answer(request, "Good news: New Look in Yapral is now on Clozest.", true);
+        assertThat(jdbc.queryForList("SELECT body FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", String.class, UUID.fromString(request)))
+                .containsExactly("Please tell me when a salon opens near me.", "We'll write to you here.",
+                        "Good news: New Look in Yapral is now on Clozest.");
+        for (String where : List.of("ticket_messages WHERE body", "ticket_emails WHERE body", "tickets WHERE subject")) {
+            assertThat(count(where + " LIKE '%78.540%'" + (where.startsWith("tickets") ? " AND id" : " AND ticket_id") + " = '" + request + "'"))
+                    .as(where).isZero();
+        }
+        assertThat(count("ticket_messages WHERE ticket_id = '" + other + "' AND body LIKE '%78.540%'")).as("not told of that one").isEqualTo(1);
+        // Any other ticket keeps its words
+        String mine = ticket(write(ravi, "The salon is at 17.500, 78.540"));
+        answer(mine, "Thank you.", true);
+        assertThat(count("ticket_messages WHERE body = 'The salon is at 17.500, 78.540'")).isEqualTo(1);
+    }
+
+    @Test
+    void whoDeletesTheAccountIsOffTheListWithEveryWordAndThePlaceIsInNoCopy() {
+        jdbc.update("UPDATE users SET email = 'ravi@test.in', email_verified_at = now() WHERE id = ?", ravi);
+        String waiting = ticket(ready(ravi, ASK));
+        String asked = ticket(tellMe(ravi, ASK));
+        String mine = ticket(write(ravi, "My booking is not showing"));
+        transactions.executeWithoutResult(s -> deletion.accountDeleted(ravi, CLOCK.instant()));
+        Object open = get("/admin/tickets/tell-me", boss).body();
+        assertThat(field(open, "open")).isEqualTo(0);
+        List<?> all = (List<?>) field(get("/admin/tickets/tell-me?view=ALL", boss).body(), "requests");
+        assertThat(all).extracting(r -> field(r, "id")).containsExactlyInAnyOrder(waiting, asked);
+        assertThat(all).allSatisfy(r -> {
+            assertThat(field(r, "status")).isEqualTo("RESOLVED");
+            assertThat(field(r, "words")).isNull();
+        });
+        assertThat(count("ticket_messages WHERE body LIKE '%78.540%' OR body LIKE '%Yapral%'")).isZero();
+        assertThat(count("ticket_emails WHERE body LIKE '%78.540%'")).isZero();
+        assertThat(count("tickets WHERE id = '" + mine + "' AND status = 'OPEN'")).as("the other request stays for our team").isEqualTo(1);
+    }
+
+    @Test
+    void afterTwelveMonthsItEndsByItself() {
+        String old = ticket(ready(ravi, ASK));
+        CLOCK.advance(Duration.ofDays(200));
+        String later = ticket(ready(ravi, ASK));
+        CLOCK.advance(Duration.ofDays(164));
+        assertThat(tellMeRetention.runOnce()).isZero();
+        CLOCK.advance(Duration.ofDays(2));
+        assertThat(tellMeRetention.runOnce()).isEqualTo(1);
+        assertThat(tellMeRetention.runOnce()).isZero();
+        assertThat(count("tickets WHERE status = 'RESOLVED' AND id = '" + old + "'")).isEqualTo(1);
+        assertThat(count("ticket_messages WHERE body LIKE '%78.540%' AND ticket_id = '" + old + "'")).isZero();
+        assertThat(count("ticket_messages WHERE body = '" + ASK + "' AND ticket_id = '" + later + "'")).isEqualTo(1);
+    }
+
+    @Autowired in.apnidukan.helpdesk.service.TellMeRetentionJob tellMeRetention;
+
+    /** Sent as the app wrote it. */
+    private Reply ready(UUID who, String text) {
+        Map<String, Object> m = message(text, UUID.randomUUID());
+        m.put("about", "salons/tell-me");
+        m.put("readyWords", true);
+        Reply r = write(who, m);
+        assertThat(r.status()).as(r.text()).isLessThan(300);
+        return r;
+    }
+
     private Reply tellMe(UUID who, String text) {
         Map<String, Object> m = message(text, UUID.randomUUID());
         m.put("about", "salons/tell-me");

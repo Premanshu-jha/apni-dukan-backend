@@ -179,7 +179,7 @@ public class AuthController {
     public record EditUnlocked(java.time.Instant until, long secondsLeft) {
     }
 
-    /** Before deleting your account: {bookingPausedUntil}, the end of an online booking pause that stays on the number; null for none. */
+    /** Before deleting your account: {bookingPausedUntil, bookingPausedUntilDay}, the end of an online booking pause that stays on the number; null for none. */
     @GetMapping("/me/delete")
     public AuthService.BeforeDeleting beforeDeleting() {
         return auth.beforeDeleting(currentUser.get().userId());

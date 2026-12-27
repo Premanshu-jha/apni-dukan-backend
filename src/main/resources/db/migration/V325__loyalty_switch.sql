@@ -19,7 +19,7 @@ SET pro_until = (date_trunc('day', (pro_until AT TIME ZONE 'Asia/Kolkata') - int
 WHERE pro_until > now() - interval '720 hours';
 
 -- good_until: this reward's own end, before every other rule. The salon cancelled the booking made with it after its last day.
--- ends_told_at: its customer was told the last day (LoyaltyEndsJob), or isn't to be told. Once per reward.
+-- ends_told_at: when its customer was told the last day (LoyaltyEndsJob), or wasn't to be told. Once each time loyalty ends.
 ALTER TABLE loyalty_rewards
     ADD COLUMN good_until   TIMESTAMPTZ,
     ADD COLUMN ends_told_at TIMESTAMPTZ;
@@ -64,7 +64,7 @@ BEGIN
 END $$;
 
 -- As V143 and V245: in the same transaction as every cancel and no-show, whatever made it. updated_at is the moment of the
--- cancel (every statement that changes the status writes it). A walk-in the salon takes off is no salon's cancel.
+-- cancel (every statement that changes the status writes it). A walk-in the salon takes off is no salon's cancel (one booked by phone is: V328).
 CREATE OR REPLACE FUNCTION loyalty_give_back() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM loyalty_return(r.id, NEW.kind = 'BOOKING' AND NEW.status = 'CANCELLED_BY_SALON', NEW.updated_at)

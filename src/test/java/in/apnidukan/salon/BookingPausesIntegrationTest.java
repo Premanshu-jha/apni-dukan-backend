@@ -34,6 +34,8 @@ class BookingPausesIntegrationTest extends SalonPageTestBase {
         String number = phone(asha);
         missed(asha, 3);
         assertThat(field(ok(get("/auth/me/delete", asha)), "bookingPausedUntil")).isEqualTo(UNTIL.toString());
+        assertThat(field(ok(get("/auth/me/delete", asha)), "bookingPausedUntilDay")).isEqualTo(java.time.LocalDate.ofInstant(UNTIL,
+                java.time.ZoneId.of("Asia/Kolkata")).toString());
         delete(asha);
         Map<String, Object> kept = jdbc.queryForMap("SELECT * FROM booking_paused_numbers");
         assertThat(kept).containsOnlyKeys("number_mark", "until");

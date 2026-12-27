@@ -170,6 +170,10 @@ public class TicketStore {
         jdbc.update("UPDATE tickets SET status = ?, assignee_id = ?, last_message_at = ?, resolved_at = ?, "
                         + "updated_at = ?, version = version + 1 WHERE id = ?", status.name(), assigneeId,
                 ts(lastMessageAt), ts(resolvedAt), ts(now), id);
+        if (status == TicketStatus.RESOLVED && Boolean.TRUE.equals(jdbc.queryForObject("SELECT tell_me FROM tickets WHERE id = ?",
+                Boolean.class, id))) {
+            erasePlaces(List.of(id));   // told: we need it no more
+        }
     }
 
     /**
@@ -741,9 +745,48 @@ public class TicketStore {
                 ts(before), ts(before), ts(before), beforeId, limit);
     }
 
-    /** The ticket just made is a "Tell me when one opens". */
-    public void tellMe(UUID ticketId) {
-        jdbc.update("UPDATE tickets SET tell_me = true WHERE id = ?", ticketId);
+    /** The ticket just made is a "Tell me when one opens"; {@code answered}: the app has said all there is to say (Ticket.noDay). */
+    public void tellMe(UUID ticketId, boolean answered) {
+        jdbc.update("UPDATE tickets SET tell_me = true, status = CASE WHEN ? THEN 'WAITING' ELSE status END WHERE id = ?", answered, ticketId);
+    }
+
+    /** Coordinates, as the app writes them ("28.627, 77.372"). */
+    private static final String POINT = "-?\\d{1,3}\\.\\d{3,7}\\s*[,; ]\\s*-?\\d{1,3}\\.\\d{3,7}";
+    /** ...with the lines above it, where the app lets her write her area: all but the first line of the text. */
+    private static final String PLACE = "(\\n[^\\n]+)*\\n[^\\n]*" + POINT + "[^\\n]*";
+
+    /** The place in "Tell me when one opens" goes: from the messages, and from our emails that repeat them. The other words stay. */
+    private void erasePlaces(List<UUID> ticketIds) {
+        String in = "{" + String.join(",", ticketIds.stream().map(UUID::toString).toList()) + "}";
+        for (String column : List.of("ticket_messages SET body", "ticket_emails SET body", "tickets SET subject")) {
+            String name = column.substring(column.lastIndexOf(' ') + 1);
+            jdbc.update("UPDATE " + column + " = coalesce(nullif(btrim(regexp_replace(regexp_replace(" + name + ", ?, '', 'g'), ?, '', 'g')), "
+                    + "''), '-') WHERE " + (column.startsWith("tickets") ? "id" : "ticket_id") + " = ANY (CAST(? AS uuid[])) AND " + name
+                    + " ~ ?", PLACE, POINT, in, POINT);
+        }
+    }
+
+    /**
+     * These requests, still open, end without a word to her: the place is erased, and nothing waits any more.
+     * @return how many
+     */
+    private int closeTellMe(List<UUID> ticketIds, String why, Instant now) {
+        for (UUID id : ticketIds) {
+            jdbc.update("UPDATE tickets SET status = 'RESOLVED', resolved_at = ?, not_acknowledged = false, updated_at = ?, version = version + 1 "
+                    + "WHERE id = ?", ts(now), ts(now), id);
+            addEvent(id, null, "RESOLVED", why, now);
+        }
+        if (!ticketIds.isEmpty()) {
+            erasePlaces(ticketIds);
+        }
+        return ticketIds.size();
+    }
+
+    /** Up to {@code limit} of them asked before {@code askedBefore} end (TellMeRetentionJob); one being written on is left for the next time. */
+    public int endOldTellMe(Instant askedBefore, Instant now, int limit) {
+        return closeTellMe(jdbc.queryForList("SELECT id FROM tickets WHERE tell_me AND status <> 'RESOLVED' AND created_at < ? "
+                + "ORDER BY created_at, id LIMIT ? FOR UPDATE SKIP LOCKED", UUID.class, ts(askedBefore), limit), "12 months old: ended by itself",
+                now);
     }
 
     /**
@@ -759,7 +802,7 @@ public class TicketStore {
     public List<TellMe> tellMe(UUID assigneeId, boolean resolvedToo, Instant after, UUID afterId, int limit) {
         return jdbc.query("""
                 SELECT t.id, t.number, t.status, t.requester_id, t.assignee_id, t.created_at, t.resolved_at,
-                       (SELECT string_agg(w.body, E'\\n\\n' ORDER BY w.seq) FROM (SELECT m.body, m.seq FROM ticket_messages m
+                       (SELECT string_agg(nullif(w.body, '(removed at their request)'), E'\\n\\n' ORDER BY w.seq) FROM (SELECT m.body, m.seq FROM ticket_messages m
                          WHERE m.ticket_id = t.id AND m.direction = 'IN' AND m.about = 'salons/tell-me' ORDER BY m.seq LIMIT 5) w) AS words,
                        (SELECT m.created_at FROM ticket_messages m WHERE m.ticket_id = t.id AND m.direction = 'OUT'
                          ORDER BY m.seq DESC LIMIT 1) AS answered_at
@@ -1260,6 +1303,16 @@ public class TicketStore {
             return ids;
         }
         String in = "{" + String.join(",", ids.stream().map(UUID::toString).toList()) + "}";
+        // "Tell me when one opens": nobody to tell any more. Ended, and every word of it goes, before anything is copied below: the place
+        // isn't in the locked copy either
+        List<UUID> tellMe = jdbc.queryForList("SELECT id FROM tickets WHERE id = ANY (CAST(? AS uuid[])) AND tell_me", UUID.class, in);
+        if (!tellMe.isEmpty()) {
+            String asked = "{" + String.join(",", tellMe.stream().map(UUID::toString).toList()) + "}";
+            closeTellMe(jdbc.queryForList("SELECT id FROM tickets WHERE id = ANY (CAST(? AS uuid[])) AND status <> 'RESOLVED'", UUID.class, asked),
+                    "The account was deleted", now);
+            jdbc.update("UPDATE ticket_messages SET body = ? WHERE ticket_id = ANY (CAST(? AS uuid[])) AND direction = 'IN'", FORGOTTEN, asked);
+            jdbc.update("UPDATE tickets SET subject = ? WHERE id = ANY (CAST(? AS uuid[]))", FORGOTTEN, asked);
+        }
         if (kept != null) {
             // What is about to be wiped, for the locked copy (DPDP rule 8(3)): the name and address on each ticket and
             // every email to them, with its text
