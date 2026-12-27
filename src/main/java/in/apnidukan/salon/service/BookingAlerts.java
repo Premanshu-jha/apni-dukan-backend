@@ -319,11 +319,18 @@ public class BookingAlerts {
         String key = "unreached-number:" + adminId;
         String dayKey = "unreached-number-day:" + adminId;
         boolean allowed;
+        String toldKey = "unreached-number-told:" + adminId;
         long today = 0;
+        boolean tell = false;
         try {
             allowed = limits.tryHit(key, NUMBERS_PER_HOUR, Duration.ofHours(1));
             if (allowed) {
                 today = limits.hit(dayKey, A_DAY);
+                if (today >= Math.min(NUMBERS_ALERT_OVER + 1, numbersPerDay) && today <= numbersPerDay) {
+                    // Once in those 24 hours, with the first look that is saved (Nikhil's N10): the 11th, or a later one
+                    tell = limits.tryHit(toldKey, 1, Duration.ofSeconds(limits.secondsLeft(dayKey)));
+                    giveBackUnlessSaved(toldKey, tell);
+                }
             }
         } catch (DataAccessException redisDown) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY", "We're having a short problem. Try again in a few seconds.")
@@ -337,7 +344,7 @@ public class BookingAlerts {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "You have looked at as many customers' numbers as one person "
                     + "may in a day. Ask somebody else on the team.").retryAfter(limits.secondsLeft(dayKey));
         }
-        if (today == Math.min(NUMBERS_ALERT_OVER + 1, numbersPerDay)) {   // once in a day for one person; sent once this look is saved
+        if (tell) {   // sent once this look is saved
             Person who = users.find(Set.of(adminId)).get(adminId);
             String name = who == null || who.name() == null || who.name().isBlank() ? "A support person" : who.name();
             alerts.send(SecurityAlerts.Kind.CUSTOMER_NUMBERS, "many customers' numbers looked at by " + name, name + " has looked at " + today
@@ -347,6 +354,22 @@ public class BookingAlerts {
                     + "them, or it isn't right, remove them from the team on the admin website's Team page. Each look is in the team's change log "
                     + "(CUSTOMER_NUMBER_SHOWN) and in the booking's history, without the number.");
         }
+    }
+
+    /** The mark "told" stands only if this look told them and is saved; otherwise the next look tells. */
+    private void giveBackUnlessSaved(String toldKey, boolean told) {
+        if (!told) {
+            limits.giveBack(toldKey);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) {
+                    limits.giveBack(toldKey);
+                }
+            }
+        });
     }
 
     private static String firstName(Person p) {
