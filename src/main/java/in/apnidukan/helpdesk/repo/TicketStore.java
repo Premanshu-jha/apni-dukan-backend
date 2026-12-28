@@ -1,6 +1,7 @@
 package in.apnidukan.helpdesk.repo;
 
 import in.apnidukan.helpdesk.domain.SupportTopic;
+import in.apnidukan.helpdesk.domain.TellMeWords;
 import in.apnidukan.helpdesk.domain.Ticket;
 import in.apnidukan.helpdesk.domain.TicketEvent;
 import in.apnidukan.helpdesk.domain.TicketMessage;
@@ -32,7 +33,7 @@ public class TicketStore {
     private static final String COLUMNS = "id, number, source, status, subject, requester_id, requester_email, "
             + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified, "
             + "requester_phone, not_acknowledged, phone_confirmed, reopened_at, pro, callback_at, callback_done_at, "
-            + "callback_due_at, topic";
+            + "callback_due_at, topic, tell_me";
     private static final RowMapper<Ticket> TICKET = (rs, i) -> new Ticket(rs.getObject("id", UUID.class),
             rs.getLong("number"), source(rs.getString("source")),
             TicketStatus.valueOf(rs.getString("status")), rs.getString("subject"),
@@ -46,7 +47,9 @@ public class TicketStore {
             rs.getBoolean("pro"), rs.getTimestamp("callback_at") == null ? null : rs.getTimestamp("callback_at").toInstant(),
             rs.getTimestamp("callback_done_at") == null ? null : rs.getTimestamp("callback_done_at").toInstant(),
             rs.getTimestamp("callback_due_at") == null ? null : rs.getTimestamp("callback_due_at").toInstant(),
-            topic(rs.getString("topic")));
+            topic(rs.getString("topic")), rs.getBoolean("tell_me"));
+    /** As Ticket.noDay: "Tell me when one opens", answered: never due soon nor late. */
+    private static final String HAS_A_DAY = "NOT (tell_me AND status = 'WAITING')";
 
     private static SupportTopic topic(String saved) {
         return saved == null ? null : SupportTopic.valueOf(saved);
@@ -168,6 +171,10 @@ public class TicketStore {
         jdbc.update("UPDATE tickets SET status = ?, assignee_id = ?, last_message_at = ?, resolved_at = ?, "
                         + "updated_at = ?, version = version + 1 WHERE id = ?", status.name(), assigneeId,
                 ts(lastMessageAt), ts(resolvedAt), ts(now), id);
+        if (status == TicketStatus.RESOLVED && Boolean.TRUE.equals(jdbc.queryForObject("SELECT tell_me FROM tickets WHERE id = ?",
+                Boolean.class, id))) {
+            erasePlaces(List.of(id));   // told: we need it no more
+        }
     }
 
     /**
@@ -506,7 +513,7 @@ public class TicketStore {
      */
     public List<UUID> filesExpired(Instant before, int max) {
         // Two reads, each led by its own index on tickets (an OR would read every kept file each hour)
-        List<UUID> out = new ArrayList<>(jdbc.queryForList("SELECT f.file_id FROM tickets t "
+        java.util.Set<UUID> out = new java.util.LinkedHashSet<>(jdbc.queryForList("SELECT f.file_id FROM tickets t "
                 + "JOIN ticket_message_files f ON f.ticket_id = t.id AND f.removed_at IS NULL "
                 + "WHERE t.status = 'RESOLVED' AND t.resolved_at < ? LIMIT ? FOR UPDATE OF t SKIP LOCKED",
                 UUID.class, ts(before), max));
@@ -516,7 +523,13 @@ public class TicketStore {
                     + "WHERE t.status IN ('OPEN', 'WAITING') AND t.last_message_at < ? LIMIT ? "
                     + "FOR UPDATE OF t SKIP LOCKED", UUID.class, ts(before), max - out.size()));
         }
-        return out;
+        if (out.size() < max) {
+            // "Tell me when one opens", told or ended: what she sent with it goes at once, as her words did (ix_tickets_tell_me)
+            out.addAll(jdbc.queryForList("SELECT f.file_id FROM tickets t JOIN ticket_message_files f ON f.ticket_id = t.id AND f.removed_at IS NULL "
+                    + "JOIN ticket_messages m ON m.id = f.message_id AND m.direction = 'IN' WHERE t.tell_me AND t.status = 'RESOLVED' LIMIT ? "
+                    + "FOR UPDATE OF t SKIP LOCKED", UUID.class, max - out.size()));
+        }
+        return new ArrayList<>(out);
     }
 
     /** Files still kept that this person sent (their account is being deleted). */
@@ -643,6 +656,19 @@ public class TicketStore {
         return out;
     }
 
+    /** As openCounts, without the "Tell me when one opens" that wait only for a salon: no work, so no load when a ticket is given to somebody. */
+    public Map<UUID, Long> workCounts(Collection<UUID> assignees) {
+        Map<UUID, Long> out = new HashMap<>();
+        if (assignees.isEmpty()) {
+            return out;
+        }
+        jdbc.query("SELECT assignee_id, count(*) FROM tickets WHERE status <> 'RESOLVED' AND " + HAS_A_DAY
+                + " AND assignee_id = ANY (CAST(? AS uuid[])) GROUP BY assignee_id", rs -> {
+            out.put(rs.getObject(1, UUID.class), rs.getLong(2));
+        }, "{" + String.join(",", assignees.stream().map(UUID::toString).toList()) + "}");
+        return out;
+    }
+
     /** This person's open tickets, oldest activity first, rows locked (they are being moved). */
     public List<Ticket> lockOpenOf(UUID assigneeId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE assignee_id = ? AND status <> 'RESOLVED' "
@@ -739,6 +765,108 @@ public class TicketStore {
                 ts(before), ts(before), ts(before), beforeId, limit);
     }
 
+    /** The ticket just made is a "Tell me when one opens"; {@code answered}: the app has said all there is to say (Ticket.noDay). */
+    public void tellMe(UUID ticketId, boolean answered) {
+        jdbc.update("UPDATE tickets SET tell_me = true, status = CASE WHEN ? THEN 'WAITING' ELSE status END WHERE id = ?", answered, ticketId);
+    }
+
+    /** Coordinates, as the app writes them ("28.627, 77.372"). */
+    private static final String POINT = "-?\\d{1,3}\\.\\d{3,7}\\s*[,; ]\\s*-?\\d{1,3}\\.\\d{3,7}";
+    /** ...with the lines above it, where the app lets her write her area: all but the first line of the text. */
+    private static final String PLACE = "(\\n[^\\n]+)*\\n[^\\n]*" + POINT + "[^\\n]*";
+
+    private record Text(UUID id, String subject, String body) {
+    }
+
+    /**
+     * She was told, or it ended: of what she wrote on these requests only the app's own sentence stays (TellMeWords, Nikhil's N2: her area may
+     * stand anywhere in it), in her messages, in their titles and where our emails quote her. From what we wrote the coordinates go, with the
+     * lines above them. The files she sent go within the hour ({@link #filesExpired}).
+     */
+    private void erasePlaces(List<UUID> ticketIds) {
+        String in = "{" + String.join(",", ticketIds.stream().map(UUID::toString).toList()) + "}";
+        for (Text m : jdbc.query("SELECT id, body FROM ticket_messages WHERE ticket_id = ANY (CAST(? AS uuid[])) AND direction = 'IN' ORDER BY id",
+                (rs, i) -> new Text(rs.getObject("id", UUID.class), null, rs.getString("body")), in)) {
+            jdbc.update("UPDATE ticket_messages SET body = ? WHERE id = ?", TellMeWords.kept(m.body()), m.id());
+        }
+        for (Text e : jdbc.query("SELECT id, subject, body FROM ticket_emails WHERE ticket_id = ANY (CAST(? AS uuid[])) ORDER BY id",
+                (rs, i) -> new Text(rs.getObject("id", UUID.class), rs.getString("subject"), rs.getString("body")), in)) {
+            // Its subject repeats the title: "Re: [CLZ-1042] ..." with her first line
+            int title = e.subject().indexOf("] ");
+            jdbc.update("UPDATE ticket_emails SET subject = CASE WHEN CAST(? AS boolean) THEN ? ELSE subject END, body = ? WHERE id = ?",
+                    e.subject().startsWith("Re: ") && title > 0, e.subject().substring(0, title + 1) + " " + TellMeWords.kept(e.subject()),
+                    TellMeWords.keptInQuotes(e.body()), e.id());
+        }
+        for (Text t : jdbc.query("SELECT id, subject FROM tickets WHERE id = ANY (CAST(? AS uuid[])) ORDER BY id",
+                (rs, i) -> new Text(rs.getObject("id", UUID.class), rs.getString("subject"), null), in)) {
+            jdbc.update("UPDATE tickets SET subject = ? WHERE id = ?", TellMeWords.kept(t.subject()), t.id());
+        }
+        jdbc.update("""
+                UPDATE ticket_messages SET body = coalesce(nullif(btrim(regexp_replace(regexp_replace(body, ?, '', 'g'), ?, '', 'g')), ''), '-')
+                WHERE ticket_id = ANY (CAST(? AS uuid[])) AND body ~ ?""", PLACE, POINT, in, POINT);
+        jdbc.update("""
+                UPDATE ticket_emails SET body = coalesce(nullif(btrim(regexp_replace(regexp_replace(body, ?, '', 'g'), ?, '', 'g')), ''), '-')
+                WHERE ticket_id = ANY (CAST(? AS uuid[])) AND body ~ ?""", PLACE, POINT, in, POINT);
+    }
+
+    /**
+     * These requests, still open, end without a word to her: the place is erased, and nothing waits any more.
+     * @return how many
+     */
+    private int closeTellMe(List<UUID> ticketIds, String why, Instant now) {
+        for (UUID id : ticketIds) {
+            jdbc.update("UPDATE tickets SET status = 'RESOLVED', resolved_at = ?, not_acknowledged = false, updated_at = ?, version = version + 1 "
+                    + "WHERE id = ?", ts(now), ts(now), id);
+            addEvent(id, null, "RESOLVED", why, now);
+        }
+        if (!ticketIds.isEmpty()) {
+            erasePlaces(ticketIds);
+        }
+        return ticketIds.size();
+    }
+
+    /** Up to {@code limit} of them asked before {@code askedBefore} end (TellMeRetentionJob); one being written on is left for the next time. */
+    public int endOldTellMe(Instant askedBefore, Instant now, int limit) {
+        return closeTellMe(jdbc.queryForList("SELECT id FROM tickets WHERE tell_me AND status <> 'RESOLVED' AND created_at < ? "
+                + "ORDER BY created_at, id LIMIT ? FOR UPDATE SKIP LOCKED", UUID.class, ts(askedBefore), limit), "12 months old: ended by itself",
+                now);
+    }
+
+    /**
+     * A request to be told when a salon opens.
+     * @param words      what she wrote, the place in it (each such message on it, an empty line between; null once forgotten)
+     * @param answeredAt when we last wrote on it; null: never
+     */
+    public record TellMe(UUID id, long number, TicketStatus status, UUID requesterId, UUID assigneeId, Instant askedAt, String words,
+                         Instant answeredAt, Instant resolvedAt) {
+    }
+
+    /** "Tell me when one opens", the oldest first, after (askedAt, id) of the last page (both, or neither); by ix_tickets_tell_me. */
+    public List<TellMe> tellMe(UUID assigneeId, boolean resolvedToo, Instant after, UUID afterId, int limit) {
+        return jdbc.query("""
+                SELECT t.id, t.number, t.status, t.requester_id, t.assignee_id, t.created_at, t.resolved_at,
+                       (SELECT string_agg(nullif(w.body, '(removed at their request)'), E'\\n\\n' ORDER BY w.seq) FROM (SELECT m.body, m.seq FROM ticket_messages m
+                         WHERE m.ticket_id = t.id AND m.direction = 'IN' AND m.about = 'salons/tell-me' ORDER BY m.seq LIMIT 5) w) AS words,
+                       (SELECT m.created_at FROM ticket_messages m WHERE m.ticket_id = t.id AND m.direction = 'OUT'
+                         ORDER BY m.seq DESC LIMIT 1) AS answered_at
+                FROM tickets t
+                WHERE t.tell_me AND (CAST(? AS uuid) IS NULL OR t.assignee_id = ?) AND (CAST(? AS boolean) OR t.status <> 'RESOLVED')
+                      AND (CAST(? AS timestamptz) IS NULL OR (t.created_at, t.id) > (CAST(? AS timestamptz), CAST(? AS uuid)))
+                ORDER BY t.created_at, t.id LIMIT ?""", (rs, i) -> new TellMe(rs.getObject("id", UUID.class), rs.getLong("number"),
+                        TicketStatus.valueOf(rs.getString("status")), rs.getObject("requester_id", UUID.class),
+                        rs.getObject("assignee_id", UUID.class), rs.getTimestamp("created_at").toInstant(), rs.getString("words"),
+                        rs.getTimestamp("answered_at") == null ? null : rs.getTimestamp("answered_at").toInstant(),
+                        rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant()),
+                assigneeId, assigneeId, resolvedToo, ts(after), ts(after), afterId, limit);
+    }
+
+    /** How many of them are still open. */
+    public long tellMeOpen(UUID assigneeId) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE tell_me AND status <> 'RESOLVED' "
+                + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, assigneeId, assigneeId);
+        return n == null ? 0 : n;
+    }
+
     /** One of the person's own tickets with when support last wrote on it (null: never). */
     public record Mine(Ticket ticket, Instant lastReplyAt) {
     }
@@ -774,17 +902,19 @@ public class TicketStore {
      * @param toRead      read by someone before its holder, who was given it since and hasn't opened it (by a super admin, by joining support,
      *                    or by the helpdesk when the one before went away); not one read before that was kept
      * @param dueFrom     when it came in, or was opened again by them
+     * @param noDay       "Tell me when one opens", answered: no day to be done by
      * @param callbackBy  a "Call me back" not made yet: by when; null for any other ticket; {@code wroteSince}: the
      *                    person wrote more on it after asking
      */
     public record Waiting(UUID id, long number, UUID assigneeId, UUID requesterId, String requesterName, boolean open,
-                          long lastIn, long seen, boolean toRead, Instant dueFrom, boolean notAcknowledged,
+                          long lastIn, long seen, boolean toRead, Instant dueFrom, boolean noDay, boolean notAcknowledged,
                           Instant callbackAskedAt, Instant callbackBy, boolean wroteSince) {
     }
 
     /**
      * Every ticket not resolved that one of these people holds (ix_tickets_assignee_open) or, with
-     * {@code unassigned}, nobody does; each one's newest message and hand-over read through their own indexes.
+     * {@code unassigned}, nobody does; each one's newest message and hand-over read through their own indexes. Not those that wait only for
+     * a salon near her ("Tell me when one opens", answered): they stay open for months, and nobody has anything to do on them.
      */
     public List<Waiting> waitingFor(Collection<UUID> people, boolean unassigned) {
         return jdbc.query("""
@@ -796,19 +926,20 @@ public class TicketStore {
                          AND (SELECT e.event = 'REASSIGNED' OR (e.event = 'ASSIGNED' AND e.actor_id <> t.assignee_id)
                               FROM ticket_events e WHERE e.ticket_id = t.id
                               AND e.event IN ('ASSIGNED', 'REASSIGNED', 'UNASSIGNED') ORDER BY e.id DESC LIMIT 1) AS to_read,
-                       COALESCE(t.reopened_at, t.created_at) AS due_from, t.not_acknowledged,
+                       COALESCE(t.reopened_at, t.created_at) AS due_from, t.tell_me AND t.status = 'WAITING' AS no_day, t.not_acknowledged,
                        CASE WHEN t.callback_done_at IS NULL THEN t.callback_at END AS asked_at,
                        CASE WHEN t.callback_done_at IS NULL THEN COALESCE(t.callback_due_at, t.callback_at) END AS call_by,
                        t.callback_at IS NOT NULL AND t.callback_done_at IS NULL AND EXISTS (SELECT 1 FROM ticket_messages m
                          WHERE m.ticket_id = t.id AND m.direction = 'IN' ORDER BY m.seq OFFSET 1 LIMIT 1) AS wrote_since
                 FROM tickets t
-                WHERE t.status <> 'RESOLVED' AND (t.assignee_id = ANY (CAST(? AS uuid[]))
+                WHERE t.status <> 'RESOLVED' AND NOT (t.tell_me AND t.status = 'WAITING' AND NOT t.not_acknowledged AND t.callback_at IS NULL)
+                      AND (t.assignee_id = ANY (CAST(? AS uuid[]))
                       OR (CAST(? AS boolean) AND t.assignee_id IS NULL))
                 ORDER BY t.last_message_at, t.id""", (rs, i) -> new Waiting(rs.getObject("id", UUID.class),
                         rs.getLong("number"), rs.getObject("assignee_id", UUID.class),
                         rs.getObject("requester_id", UUID.class), rs.getString("requester_name"),
                         rs.getBoolean("open"), rs.getLong("last_in"), rs.getLong("seen"), rs.getBoolean("to_read"),
-                        rs.getTimestamp("due_from").toInstant(), rs.getBoolean("not_acknowledged"),
+                        rs.getTimestamp("due_from").toInstant(), rs.getBoolean("no_day"), rs.getBoolean("not_acknowledged"),
                         rs.getTimestamp("asked_at") == null ? null : rs.getTimestamp("asked_at").toInstant(),
                         rs.getTimestamp("call_by") == null ? null : rs.getTimestamp("call_by").toInstant(), rs.getBoolean("wrote_since")),
                 "{" + String.join(",", people.stream().map(UUID::toString).toList()) + "}", unassigned);
@@ -927,7 +1058,7 @@ public class TicketStore {
         // The grievance promise counts from the last reopen (a new complaint then), else from when it came in; a
         // call-back waiting is due by its own time
         if (createdBefore != null || createdAfter != null || callbacksAt != null) {
-            where.append(" AND ((true");
+            where.append(" AND ((").append(HAS_A_DAY);
             if (createdBefore != null) {
                 where.append(" AND coalesce(reopened_at, created_at) < ?");
                 whereArgs.add(ts(createdBefore));
@@ -1085,7 +1216,7 @@ public class TicketStore {
 
     public long unresolvedCreated(UUID assigneeId, Instant createdBefore, Instant createdAfter) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
-                + "AND coalesce(reopened_at, created_at) < ? "
+                + "AND " + HAS_A_DAY + " AND coalesce(reopened_at, created_at) < ? "
                 + "AND (CAST(? AS timestamptz) IS NULL OR coalesce(reopened_at, created_at) >= ?) "
                 + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, ts(createdBefore), ts(createdAfter),
                 ts(createdAfter), assigneeId, assigneeId);
@@ -1217,6 +1348,16 @@ public class TicketStore {
             return ids;
         }
         String in = "{" + String.join(",", ids.stream().map(UUID::toString).toList()) + "}";
+        // "Tell me when one opens": nobody to tell any more. Ended, and every word of it goes, before anything is copied below: the place
+        // isn't in the locked copy either
+        List<UUID> tellMe = jdbc.queryForList("SELECT id FROM tickets WHERE id = ANY (CAST(? AS uuid[])) AND tell_me", UUID.class, in);
+        if (!tellMe.isEmpty()) {
+            String asked = "{" + String.join(",", tellMe.stream().map(UUID::toString).toList()) + "}";
+            closeTellMe(jdbc.queryForList("SELECT id FROM tickets WHERE id = ANY (CAST(? AS uuid[])) AND status <> 'RESOLVED'", UUID.class, asked),
+                    "The account was deleted", now);
+            jdbc.update("UPDATE ticket_messages SET body = ? WHERE ticket_id = ANY (CAST(? AS uuid[])) AND direction = 'IN'", FORGOTTEN, asked);
+            jdbc.update("UPDATE tickets SET subject = ? WHERE id = ANY (CAST(? AS uuid[]))", FORGOTTEN, asked);
+        }
         if (kept != null) {
             // What is about to be wiped, for the locked copy (DPDP rule 8(3)): the name and address on each ticket and
             // every email to them, with its text

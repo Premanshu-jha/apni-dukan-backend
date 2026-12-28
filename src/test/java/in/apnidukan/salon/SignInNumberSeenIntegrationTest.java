@@ -49,9 +49,9 @@ class SignInNumberSeenIntegrationTest extends SalonPageTestBase {
         Object renewed = field(ok(signedOut("/auth/refresh", map("refreshToken", field(moved, "refreshToken")))), "user");
         assertThat(((Map<?, ?>) renewed).containsKey("customersSeePhone")).as("there, not looked up").isTrue();
         assertThat(field(renewed, "customersSeePhone")).isNull();
-        // The salon app lists it; "account moved" is in no list
+        // The salon app lists both
         assertThat(String.valueOf(ok(get("/me/notifications?app=partner", owner)))).contains("SALON_NUMBER_CHANGED")
-                .doesNotContain("ACCOUNT_MOVED");
+                .contains("ACCOUNT_MOVED");
     }
 
     @Test

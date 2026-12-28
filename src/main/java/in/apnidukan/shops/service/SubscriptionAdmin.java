@@ -110,7 +110,7 @@ public class SubscriptionAdmin {
      */
     public SubscriptionService.View stopAutoPay(UUID adminId, UUID shopId, String reason) {
         assignments.requireSuperAdmin(adminId);
-        String why = reason(reason);
+        String why = reason("reason", reason);
         transactions.executeWithoutResult(s -> {
             if (subscriptions.forAdmin(shopId).state().equals("NONE")) {
                 throw new ApiException(HttpStatus.CONFLICT, "SUBSCRIPTION_NOT_STARTED",
@@ -137,7 +137,8 @@ public class SubscriptionAdmin {
                 : check.applied().size() + " applied (" + String.join(", ", check.applied().stream()
                         .map(a -> a.paymentId() + ": " + a.result()).toList()) + ")";
         String note = "Payment checked again with Razorpay by a super admin: " + check.paidInvoices()
-                + " paid invoices, " + found;
+                + " paid invoices, " + found + (check.notAtRazorpay().isEmpty() ? "" : "; Razorpay doesn't know "
+                + String.join(", ", check.notAtRazorpay()));
         transactions.executeWithoutResult(s -> review.addEvent(shopId, clock.instant(), adminId, true,
                 ShopEventType.NOTE, null, note.length() <= 500 ? note : note.substring(0, 500), List.of()));
         return check;
@@ -259,6 +260,9 @@ public class SubscriptionAdmin {
             case "PLAY_DROP_NO_REASON" -> "Google charged a purchase the salon dropped before Clozest kept why. Check "
                     + "in Play Console whether a plan change replaced it: if not, refund the order there (revoke). "
                     + "Then mark it done.";
+            case "PAID_FOR_FREE_DAYS" -> "The salon paid for days we gave it free. Give the whole amount back: a Razorpay payment (pay_...) "
+                    + "in Razorpay's dashboard, a Google order (GPA...) in Play Console \u203a Order management, without revoke. Tell the "
+                    + "owner. Then mark it done.";
             default -> "Look into it, then mark it done.";
         };
     }
@@ -404,11 +408,12 @@ public class SubscriptionAdmin {
         return new ApiException(HttpStatus.CONFLICT, "NOT_FAILING", "This refund isn't one still to make.");
     }
 
-    private static String reason(String reason) {
+    /** 3 to 300 characters: 400 VALIDATION_FAILED naming the {@code field} otherwise. */
+    static String reason(String field, String reason) {
         String why = reason == null ? "" : reason.strip();
         if (why.length() < 3 || why.length() > 300) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
-                    java.util.Map.of("reason", "3 to 300 characters"));
+                    java.util.Map.of(field, "3 to 300 characters"));
         }
         return why;
     }

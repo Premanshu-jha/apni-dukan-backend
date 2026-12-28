@@ -136,15 +136,15 @@ class LoyaltyTest {
         when(store.onPro(SHOP, NOW)).thenReturn(new Settings(6, 50, NOW, null));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.PRO);
         verify(store).onPro(SHOP, NOW);
-        // Left Pro: the moment its plan changed (Neha's 3a: not when it was noticed), and 30 days of earned rewards
-        // from then
+        // Left Pro: the day its plan changed (Neha's 3a: not when it was noticed), and 30 days of earned rewards from its
+        // end
         when(features.pro(SHOP)).thenReturn(false);
         Instant from = NOW.minus(Duration.ofDays(40));
         Instant changed = NOW.minus(Duration.ofMinutes(50));
         when(features.proEndedAt(SHOP, NOW)).thenReturn(changed);
         when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, from, null)));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.HONOUR);
-        verify(store).offPro(SHOP, changed);
+        verify(store).offPro(SHOP, Instant.parse("2026-12-17T18:30:00Z"));
         Instant left = NOW.minus(Duration.ofDays(29));
         when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, from, left)));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.HONOUR);
@@ -212,6 +212,52 @@ class LoyaltyTest {
             assertThat(e.getCode()).isEqualTo("PLAN_FEATURE");
         });
         verify(store, never()).saveRule(any(), anyInt(), anyInt(), any(), any());
+    }
+
+    @Test
+    void theLastDayIsTheWholeDayBeforeTheEnd() {
+        Instant midnight = Instant.parse("2026-12-27T18:30:00Z");   // 28 Dec, 00:00 in India
+        assertThat(Loyalty.endOfDay(midnight.minusSeconds(1))).isEqualTo(midnight);
+        assertThat(Loyalty.endOfDay(midnight.minus(Duration.ofHours(24)).plusSeconds(1))).isEqualTo(midnight);
+        assertThat(Loyalty.endOfDay(midnight)).as("the day is over").isEqualTo(midnight);
+        // Switched off on 27 December: until 26 January
+        assertThat(Loyalty.lastDay(midnight.plus(Loyalty.HONOUR))).isEqualTo("2027-01-26");
+        assertThat(Loyalty.lastDay(null)).isNull();
+    }
+
+    @Test
+    void switchedOffIsAskedBeforeThePlan() {
+        when(features.pro(SHOP)).thenReturn(true);
+        Instant from = NOW.minus(Duration.ofDays(90));
+        when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, from, NOW.plusSeconds(60), NOW, null)));
+        assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.HONOUR);
+        assertThat(loyalty.standing(SHOP, NOW.plus(Duration.ofDays(31))).state()).isEqualTo(Loyalty.State.OFF);
+        verify(store, never()).onPro(any(), any());
+        // On again: the plan decides
+        when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, NOW, null, from, NOW)));
+        assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.PRO);
+    }
+
+    @Test
+    void aVisitDoneWhileItWasOffIsKnownAlsoAfterwards() {
+        Settings again = new Settings(6, 50, NOW, null, NOW.minusSeconds(100), NOW);
+        assertThat(again.doneWhileOff(NOW.minusSeconds(101))).as("done before the tap").isFalse();
+        assertThat(again.doneWhileOff(NOW.minusSeconds(100))).isTrue();
+        assertThat(again.doneWhileOff(NOW.minusSeconds(1))).isTrue();
+        assertThat(again.doneWhileOff(NOW)).isFalse();
+        assertThat(new Settings(6, 50, NOW, null).doneWhileOff(NOW)).isFalse();
+    }
+
+    @Test
+    void countedSinceIsLeftOutWhenOlderVisitsCountOn() {
+        Counted old = new Counted(NOW.minus(Duration.ofDays(40)), false);
+        Counted fresh = new Counted(NOW.minus(Duration.ofDays(2)), false);
+        Instant start = NOW.minus(Duration.ofDays(10));
+        assertThat(Loyalty.countedSince(start, null, List.of(fresh), NOW)).isEqualTo("2026-12-07");
+        assertThat(Loyalty.countedSince(start, null, List.of(), NOW)).isEqualTo("2026-12-07");
+        assertThat(Loyalty.countedSince(start, null, List.of(fresh, old), NOW)).as("it came back").isNull();
+        assertThat(Loyalty.countedSince(start, NOW.minus(Duration.ofDays(5)), List.of(fresh), NOW))
+                .isEqualTo("2026-12-12");
     }
 
     // ---------- helpers ----------

@@ -117,6 +117,9 @@ public class TeamWorkJob {
             }
             Told key = new Told(i.userId(), i.kind(), i.item());
             still.add(key);
+            if (i.later()) {
+                continue;   // not told, and not remembered as if it had been
+            }
             Long before = had.get(key);
             boolean tell = !i.known() && (before == null || (i.mark() > before && before <= i.readUpTo()));
             if (tell) {

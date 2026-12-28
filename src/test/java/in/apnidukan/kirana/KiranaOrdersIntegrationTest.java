@@ -886,6 +886,11 @@ class KiranaOrdersIntegrationTest {
         assertThat(changed.status()).as(changed.body().toString()).isEqualTo(200);
         assertThat(changed.body().get("addressLine")).isEqualTo("Tower C, Flat 804");
         assertThat(jdbc.queryForObject(changes, Integer.class)).isPositive();
+        // Each side finds its own in its app: the customer's order, and the shop's
+        assertThat(String.valueOf(get("/me/notifications?app=customer", me).body())).contains("CUSTOMERKIRANA_ACCEPTED")
+                .doesNotContain("type=KIRANA_");
+        assertThat(String.valueOf(get("/me/notifications?app=partner", s.aOwner).body())).contains("KIRANA_ORDER_NEW", "KIRANA_ORDER_CHANGED")
+                .doesNotContain("CUSTOMERKIRANA_");
         assertThat(((Map<?, ?>) get("/kirana/shop-orders/" + part, s.aOwner).body().get("customer")).get("addressLine"))
                 .isEqualTo("Tower C, Flat 804");
         int told = jdbc.queryForObject(changes, Integer.class);

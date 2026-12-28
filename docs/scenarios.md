@@ -1085,8 +1085,8 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.9 | Spec 34: change 6 → 8 with customers at 5; % changed | Visits stay; the earned reward keeps its % (50); the other customer now needs 7; 8 → 4 with 3 counted: reward due at once at the new % | Y06 `changeNote` | LIT `aChangeOfTheRule…` | OK-tested |
 | 22.10 | Spec 33: 3, 12, 5 %, 120 % | 400 `VALIDATION_FAILED`, `details.every` / `details.percent` (both when both); unknown field 400 `UNKNOWN_FIELD` | `badEvery`, `badPercent` | LIT `theOwnerChangesTheRule…`, LT `theOwnersRuleIs…` | OK-tested |
 | 22.11 | Spec 39: salon leaves Pro (Pro → Grow on 10 Jan, a new year) | The hourly check writes `pro_until`; no new counting; `number` → `available: false`, the earned `reward` still shown and used for 30 days, then list price; Loyalty screen `available: false`; PUT 409 `PLAN_FEATURE` | Loyalty row goes | LIT `leavingProGives…`, LT `onProTheRowSaysSo…` | OK-tested |
-| 22.12 | Back on Pro later | A new `proFrom` (now). Within the 30 days after it left: earned rewards and visits kept. After them (3b, the owner's rule): every EARNED reward expires (F6: whenever it was earned); they don't come back and aren't earned again from those visits. The request only moves `expired_before` up to the moment the 30 days closed (`LoyaltyStore.onPro`, one statement under the settings row's lock: two servers at once mark it once; F1); every read treats them as expired (`openReward`, `Loyalty.shown`); LoyaltyJob deletes them with the visits that earned them, 5,000 a transaction | — | LIT `leavingProGives…` (end), `aSalonBackOnProLongAfterItLeftDoesntBringBack…`, `backOnProADayLessASecondAfterTheThirtyDaysKeepsTheRewardAndAtThirtyDaysItExpires` (C1), `theThirtyDaysStartWhenThePlanChanged…` (C2), `aReturnToProAfterTheThirtyDaysOnlyMarksTheRewardsExpired…` (F1) | OK-tested |
-| 22.12a | The 30 days' last second (3b) | 30 days less a second after the plan changed: the earned reward is given; 30 days and a second after: list price (`Loyalty.windowClosed`: now ≥ pro_until + 30 days, the same clock time, no midnight rounding; the same rule in SQL) | Walk-in | LT `theThirtyDaysKeepTheClockTime…`; LIT `theThirtyDaysStartWhenThePlanChanged…` | OK-tested |
+| 22.12 | Back on Pro later | A new `proFrom` (now). Within the 30 days after it left: earned rewards and visits kept. After them (3b, the owner's rule): every EARNED reward expires (F6: whenever it was earned); they don't come back and aren't earned again from those visits. The request only moves `expired_before` up to the moment the 30 days closed (`LoyaltyStore.onPro`, one statement under the settings row's lock: two servers at once mark it once; F1); every read treats them as expired (`openReward`, `Loyalty.shown`); LoyaltyJob deletes them with the visits that earned them, 5,000 a transaction | — | LIT `leavingProGives…` (end), `aSalonBackOnProLongAfterItLeftDoesntBringBack…`, `backOnProADayLessASecondAfterTheThirtyDaysKeepsTheRewardAndAtThirtyDaysItExpires` (C1), `theThirtyDaysStartOnTheDayThePlanChanged…` (C2), `aReturnToProAfterTheThirtyDaysOnlyMarksTheRewardsExpired…` (F1) | OK-tested |
+| 22.12a | The 30 days' last second (changed with V325: whole India days) | The last day until midnight: the earned reward is given; a second into the next day: list price (`Loyalty.windowClosed`; `loyalty_reward_end` in SQL) | Walk-in, times | LT `theThirtyDaysKeep…`, `theLastDayIsTheWholeDay…`; LIT `theThirtyDaysStartOnTheDayThePlanChanged…` | OK-tested |
 | 22.12d | Sneha's C3: the owner lowers the rule (6 to 4) | `earnDue` gives the reward to a customer with 3 counted visits within 365 days of each other (exactly 365 apart counts), not across a longer gap | — | LIT `aLoweredRuleEarnsFromVisitsTwelveMonthsApart…` | OK-tested |
 | 22.12b | Neha's follow-up: trial ends 16 Jan, first month paid on Pro, a second charge and a refund on 20 Jan switch `paid_plan` to GROW (`paidByInstead`) | `pro_until` is never backdated to 16 Jan: with a paid month recorded after the trial the trial's end isn't used, the hourly check's moment is (20 Jan or later: the 30 days only get longer) | — | PRT `aProFirstMonthSwitchedToGrowByASecondChargeAndARefund…`, `proEndsWhenThePlanChanged…` | OK-tested |
 | 22.12c | A HELD reward given back (its booking cancelled or missed) after the salon came back to Pro long after it left (held on day 29, the 30 days close on day 30, back on Pro on day 31, cancelled on day 35) | Decision changed (an expired reward never comes back): the reward is deleted with the visits that earned it, not given back (V245's `loyalty_give_back()` and `LoyaltyStore.giveBack`, F2); the next booking pays the list price. A booking that goes ahead keeps the price it was booked at | — | LIT `aRewardHeldOnDay29IsGoneWhenItsBookingIsCancelledOnDay35…`, `theJobsGiveBackOfAnExpiredHeldRewardDeletesIt…` | OK-tested |
@@ -2625,8 +2625,200 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 67.9 | "Show my number" of before | Told | SNS `showMyNumber…` | OK-tested |
 | 67.10 | A helper, a barber, a customer changes his number | Nobody is told, `customersSeePhone` false | SNS `staffAndCustomers…` | OK-tested |
 | 67.11 | The salon isn't approved yet | Told as well: its page will show the new one | read | OK-untested |
-| 67.12 | "Account moved" on the phones of before | As before, without the line: it is a push only, in no app's list | SNS `heChangesItHimself` | OK-tested |
+| 67.12 | "Account moved" on the phones of before | As before, without the line; since 74 also in both apps' lists | SNS `heChangesItHimself` | OK-tested |
 | 67.13 | After "lost phone" he only has the customer app | The salon app's list has it when he opens it; the customer app says it from `customersSeePhone` once it is built, and the email does | read | GAP until the app has it |
 | 67.14 | A sign-in or a refresh | `customersSeePhone` null: not looked up, six round trips as before. The app asks `GET /auth/me` when "Change number" opens | SNS `heChangesItHimself`, SSI `aRefreshIsSixRoundTrips` | OK-tested |
 | 67.15 | The database fails right after the change is saved | What customers see was found inside the save and isn't read again: no error from it, and the app still says it | ACT `whatCustomersSee…` | OK-tested |
 | 67.16 | The push of `SALON_NUMBER_CHANGED` | Often reaches nobody: the change signs every phone out, and the job looks about 2 seconds later. The message waits in the salon app's list; the apps say it on the screen (67.13) | read | INCONVENIENCE (accepted) |
+
+## 68. Loyalty off and on (27 Dec 2026; V325, V326)
+
+`LSI` = `LoyaltySwitchIntegrationTest`, `LIT`, `LT` as in 22, `NSJT` = `NotificationSendJobTest`. README: "Loyalty off and on". Screens: Kavya builds them from the contract.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 68.1 | The owner switches it off on 17 December, noon | Nothing new counts; earned rewards until 16 January, all day; the screen has the rule, the day and the rewards given | LSI `offStandsStill…`, `theRewardIsGoodAllOf…` | OK-tested |
+| 68.2 | He looks before he confirms | `lastDayIfOff`. Midnight passes in between: the answer has the true day | LSI `offStandsStill…`; the midnight: read | OK-tested |
+| 68.3 | Off again the next day, two taps, two phones | Nothing changes, the same last day | LSI `offStandsStill…`, `tapsOnTwoPhones…` | OK-tested |
+| 68.4 | On again within the 30 days | Rewards normal again, 4 visits go on as 4, no "counted since" | LSI `offStandsStill…`, LT `countedSinceIsLeftOut…` | OK-tested |
+| 68.5 | On again after them, with new numbers | Ended rewards and their visits are gone; whoever had 4 visits goes on from 4 | LSI `theRewardIsGoodAllOf…` | OK-tested |
+| 68.6 | A visit over before the tap, noted as done after it | Counts | LSI `aVisitDoneBeforeTheTap…` | OK-tested |
+| 68.7 | A visit done while it is off, read after "on" | Never counts | LSI `aVisitDoneBeforeTheTap…`, LT `aVisitDoneWhileItWasOff…` | OK-tested |
+| 68.8 | Off, on and off within the minute or two before a visit is read | Only the last time is known: one visit of the first may count | read | INCONVENIENCE (known) |
+| 68.9 | Trial or Pro ends while it is off; Pro comes back | Off stays off; the 30 days don't start again | LSI `offStaysOff…`, LT `switchedOffIsAsked…` | OK-tested |
+| 68.10 | Off from the first day, before any visit | As any time | LSI `offFromTheFirstDay…` | OK-tested |
+| 68.11 | A helper, a barber; not on Pro; wrong input | 403 `OWNER_ONLY`; 409 `PLAN_FEATURE`; 400 with the field | LSI `onlyTheOwner…` | OK-tested |
+| 68.12 | New numbers from a screen left open while it is off | 409 `LOYALTY_OFF`: nothing saved, nobody earns, never on by it | LSI `onlyTheOwner…` | OK-tested |
+| 68.13 | The walk-in form without a number, also for a barber | `loyaltyCounts` false while off: no "this visit counts". Today's app still says it | LSI `offStandsStill…` | GAP until the app has it |
+| 68.14 | A number typed while off | No count; an earned reward with its last day, and the price with it | LSI `offStandsStill…` | OK-tested |
+| 68.15 | The customer's page in the salon app while off | The reward and those given; today's app shows no row | LSI `offFromTheFirstDay…` | OK-tested |
+| 68.16 | A customer with a reward opens the salon, the times | `lastDay` with it; none while loyalty runs | LSI `theCustomerReads…` | OK-tested |
+| 68.17 | A customer with visits and no reward; one whose reward ended unused; one with nothing | `loyaltyEnded` for 90 days; nothing for the last | LSI `theCustomerReads…` | OK-tested |
+| 68.18 | A booking made with the reward, for after its last day | Keeps its price; `rewardLastDay` for the cancel sheet | LSI `aBookingMadeWithTheReward…` | OK-tested |
+| 68.19 | She cancels before / after the last day | Back with the same day / not back | LSI `aBookingMadeWithTheReward…` | OK-tested |
+| 68.20 | The salon cancels after the last day, also when loyalty is on again | 30 more days, then it goes | LSI `aBookingMadeWithTheReward…` | OK-tested |
+| 68.21 | The salon cancels on the last day itself | Only the rest of that day | read | INCONVENIENCE (known) |
+| 68.22 | 10 AM the next day | Whoever holds a reward gets one message, in the app's list and as a push, in their language; not one with visits only, nor a walk-in | LSI `whoHoldsAReward…` | OK-tested |
+| 68.23 | The reward is in a booking then, and comes back later | Told the next morning after it came back | LSI `whoHoldsAReward…` | OK-tested |
+| 68.24 | They stopped that salon's messages; off, on and off again | Not told. Off again on a later day: a new last day, on the screens at once; whoever still holds a reward is told it, once, at the earliest 7 days after the last message | LSI `whoHoldsAReward…`, `endedAgainMonthsLater…` | OK-tested |
+| 68.25 | Written, not gone yet: loyalty is on again, or the reward is in a booking | It doesn't go | LSI `nothingGoes…` | OK-tested |
+| 68.26 | The salon is suspended, paused or not paid at 10 AM | The message waits until customers can book there, while the reward has days left | LSI `nothingGoes…` (suspended) | OK-tested |
+| 68.27 | Pro or the trial ends | The same message, the same last day | LSI `whenProEnds…` | OK-tested |
+| 68.28 | The trial ends unpaid | No message while nobody has paid, also with AutoPay approved. Paid for Start or Grow: it goes then. For Pro, or never: none. The page names the day only while she can book | LSI `afterAnUnpaidTrial…`, `aSalonThatNeverPays…` | OK-tested |
+| 68.29 | Many salons end on one day | At most 600 of these messages wait at a time, behind those about bookings | LSI `manySalonsEnding…`, NSJT `messagesAboutBookings…` | OK-tested |
+| 68.30 | The push service was down until the evening | It goes at 10 AM, if it is still true | NSJT `aRewardsLastDay…` | OK-tested |
+| 68.31 | A booking, two walk-ins and LoyaltyJob at the moment of the tap | All go through, each reward used once, off stays off | LSI `bookingsWalkIns…` | OK-tested |
+| 68.32 | Off, on and new numbers at once | One after the other; never half of each | LSI `tapsOnTwoPhones…` | OK-tested |
+| 68.33 | An older server for a while (rollback) | It counts again; forward again: off, its 30 days start anew within the hour | LSI `offStaysOff…` | OK-tested |
+| 68.34 | V325 on a salon that left Pro at 1 PM twelve days ago | Its 30 days end at midnight instead: some hours more | by hand on Postgres 16 | OK-untested |
+| 68.35 | An app customer walks in and says her number | The counter doesn't find a reward earned in the app: "Book in the app" | read | INCONVENIENCE (README) |
+| 68.36 | Switched off in the unpaid trial | Told the next morning while the salon stays findable for 10 days or more; with less it waits for a payment | LSI `switchedOffInTheTrial…` | OK-tested |
+| 68.37 | Her own online booking is paused beyond the last day; until before it | No message, no reward on the page and at the times; as any other | LSI `whoseOwnBookingIsPaused…` | OK-tested |
+| 68.38 | Unpaid and hidden, her booking made with the reward | Keeps its price; the cancel sheet names no day | LSI `aSalonThatNeverPays…` | OK-tested |
+| 68.39 | A caller with a reward moves his phone booking after the reward's last day: taken off, written down again | The reward is good for 30 more days, so the price stays; when he just doesn't come, it has ended | LSI `aPhoneBookingTakenOff…` | OK-tested |
+| 68.40 | A reward with a day of its own (the salon's cancel), and loyalty ends again | Its own day holds; she isn't told again | LSI `endedAgainMonthsLater…` | OK-tested |
+| 68.41 | An owner switches it off and on every day | Nobody gets more than one such message in 7 days for a reward; the page and the times always have the true day | LSI `whoHoldsAReward…` | OK-tested |
+
+## 69. A booking that reached no phone (27 Dec 2026; V327)
+
+`BAI` = `BookingAlertsIntegrationTest`, `BAT` = `BookingAlertTeamWorkTest`. README: "A booking that reached no phone". Screens: the admin website's builder, from the contract.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 69.1 | Alerts switched off in the app, signed out, a new phone, never switched on | Known at the first try, in seconds; on the list with the public number, the owner's name and number, the time, what for and with whom | BAI `noDeviceAtAll…` | OK-tested |
+| 69.2 | The owner has no phone, a helper has | Nothing: one phone is enough | BAI `onePhoneIsEnough…` | OK-tested |
+| 69.3 | Google or the browser's service refuses | On the list after 2 minutes; off it by itself when a later try arrives | BAI `aServiceThatRefuses…` | OK-tested |
+| 69.4 | Refused until we gave up (21 minutes) | Stays until called, seen, cancelled or over | BAI `refusedUntilWeGaveUp…` | OK-tested |
+| 69.5 | The customer moves it, and that reaches nobody | On the list again, "moved", also when it was called about before | BAI `aMoveThatReachesNobody…` | OK-tested |
+| 69.6 | Somebody of the salon opens that day, or Bookings | Off the list. Another day's screen doesn't count | BAI `itIsGoneWhen…` | OK-tested |
+| 69.7 | The day is open on the counter's screen anyway, without alerts | Seen within half a minute: our team is mostly not told at all. Told first and seen a moment later: the message went, the list is empty | BAI `whoHasTheDayOpen…`; the second: read | OK-tested |
+| 69.8 | Two of our team tick "Called" at once; one that is gone | One is noted, no error | BAI `calledIsForEverybody…` | OK-tested |
+| 69.9 | "Called" by mistake | It can't be taken back; the customer's booking and the salon's next look at the day stay | read | INCONVENIENCE (known) |
+| 69.10 | Our team is told | Once a booking on the admin website and again an hour before it while nobody has called; the same by email, at most every 10 minutes; never a number | BAI `ourTeamIsToldOnce…`, `itRingsAndIsMailedAgain…`, BAT `itRingsAgain…` | OK-tested |
+| 69.11 | Booked at 11:30 PM for noon | Told at 8 AM; for 7:30 AM at 6:30 | BAI `atNightNobody…`, BAT `atNight…` | OK-tested |
+| 69.12 | A push service is down for everybody | One message and one email, again after 3 hours; the list says "our side". A salon without any phone, and a visit less than 2 hours away, still ring by themselves | BAI `aPushServiceThatIsDown…` | OK-tested |
+| 69.13 | Our own sending stands still | The same as refused, after 2 minutes. The backend as a whole is down: nobody can book either | read | OK-untested |
+| 69.14 | The phone took it and is silent, off, or Android's own switch is off | We can't know. Our team looks at the first 20 bookings by hand | - | GAP (known) |
+| 69.15 | Two servers look at once | Nothing twice | BAI `whatIsOldIsForgotten…` | OK-tested |
+| 69.16 | A field agent, an owner or a customer asks for the list | 403 `SUPPORT_ONLY`; outside the team as for every admin page | BAI `noDeviceAtAll…` | OK-tested |
+| 69.17 | Many salons, and always some without a phone that rings | Not "our side" until they are more than a quarter of the hour's bookings; what the one message covered rings once it is over | BAT `manySalonsAreOurSide…`, `TeamWorkJobTest` `whatIsToldLater…` | OK-tested |
+| 69.18 | Nobody at the salon answers our call | The customer's first name is on the card; her number from 3 hours before the visit, each look logged; not once it is off the list | BAI `whenNobodyAnswers…` | OK-tested |
+| 69.19 | Nobody there knew of it, and it is marked as missed, by itself or by the salon that opened the app too late | No strike; she reads why | BAI `aBookingNobodyThereKnewOf…` | OK-tested |
+| 69.20 | ...or she cancels 20 minutes before | Not late | BAI `cancelledLate…` | OK-tested |
+| 69.21 | Our team told the salon before it began, and she doesn't come | Counts, as any | BAI `cancelledLate…` | OK-tested |
+| 69.22 | "Called" is ticked though nobody answered | It counts again: the page has to say that "Called" is only for a salon that answered | read | INCONVENIENCE (known) |
+| 69.23 | One of our team opens many customers' numbers in a day | From the 11th within 24 hours the super admins get an email with the name and the count, once; the 61st is refused (429), also when the hour's 30 aren't used up; another person still can | BAI `whoLooksAtManyNumbers…` | OK-tested |
+| 69.23b | ...and the 11th look isn't saved (the customer deletes the account at that moment) | The next one that is saved sends the email, once in those 24 hours | BAI `theSuperAdminsAreToldByTheFirstLook…` | OK-tested |
+| 69.24 | The customer moves the booking while somebody of the salon has the old day on the screen | The new time is watched on, and our team is told if it reaches nobody | BAI `aMoveWhileSomebody…` | OK-tested |
+
+## 70. Booked by phone (27 Dec 2026; V328 to V330)
+
+`PBI` = `PhoneBookingsIntegrationTest`. README: "Booked by phone". Screens: the partner app's builder, from the contract.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 70.1 | He picks a day and services | Each person's free quarter hours; none for who is on leave or full; days as online, others 400 | PBI `offersEachPersons…` | OK-tested |
+| 70.2 | He writes it down | On its day and in Bookings; no longer offered online; nobody is told; the number for the owner and helpers only | PBI `takesTheTimeOnline…` | OK-tested |
+| 70.3 | A booking, break, leave or closed day is there, or is made at the same moment | One of the two is refused, nothing is moved | PBI `neverOver…`, `ofTwoAtTheSameMoment…` | OK-tested |
+| 70.4 | Outside the person's hours, too far ahead, a time that has passed, no name, a wrong number | Refused with the reason, nothing saved | PBI `neverOver…` | OK-tested |
+| 70.5 | A double tap, an answer lost on the way | One booking; the same key for another time is refused | PBI `aRetryIsTheSameOne…` | OK-tested |
+| 70.6 | The caller calls off, or it was a mistake | One tap: free online at once, name and number gone, no strike, no message | PBI `oneTap…` | OK-tested |
+| 70.7 | They come | Start without a code; counts in the money and for loyalty as a walk-in; the reward of that number is used | PBI `whoComes…` | OK-tested |
+| 70.8 | Nobody comes | Missed after 10 minutes by itself, no strike; name and number go the night after that day, also when written down a week before | PBI `whoDoesntCome…` | OK-tested |
+| 70.9 | A regular's last visit was 12 months ago, and they phoned since | The old visits' number and name go; the phone booking keeps its own | PBI `theTwelveMonths…` | OK-tested |
+| 70.10 | The caller asks for another time | Take it off, add it again | - | INCONVENIENCE (on purpose, first version) |
+| 70.11 | The barber doesn't know that the owner wrote something down for him | It stands on his day; no message | read | INCONVENIENCE (known) |
+| 70.12 | The caller also books in the app | Two bookings: we don't join a number said on the phone with an account | read | INCONVENIENCE (known) |
+| 70.13 | The salon is hidden, paused or has no public number | Works: it is the salon's own book | read | OK-untested |
+| 70.14 | Today's partner app | Shows it as a walk-in kept for later; can start, give away and cancel it | read | OK-untested |
+| 70.15 | An older server ran for more than 3 days, and we are forward again (G9) | The README's statement takes the numbers and names of callers who didn't come; the others stay; twice does no harm | PBI `theStatementOfTheReadme…` | OK-tested |
+
+## 71. 30 more free days, and what Clozest brought (27 Dec 2026; V331)
+
+`SIT` = `SubscriptionIntegrationTest`, `PNT` = `PanelNoticeTextsTest`. README: "30 more free days".
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 71.1 | A salon without a new customer, in its trial | The trial ends 30 days later, with Pro; the owner is told; the messages before the end come for the new day | SIT `thirtyMoreFreeDays…` | OK-tested |
+| 71.2 | A second time; two super admins at once | 409 `ALREADY_GIVEN`; one of the two | SIT `thirtyMore…`, `twoSuperAdmins…` | OK-tested |
+| 71.3 | Clozest brought new customers | Refused with the number, until a second reason is given | SIT `withNewCustomers…` | OK-tested |
+| 71.4 | AutoPay is on for the old day, also when its first charge failed | Refused: our team stops it first with its own button; while Razorpay hasn't confirmed that, still refused. Then given; he sets it up again for the new day | SIT `anAutoPayApproved…`, `aFailedFirstPayment…` | OK-tested |
+| 71.5 | A payment screen is being made or was opened less than 70 minutes ago | Refused. An older one can't be approved any more and is cancelled | SIT `whilePaymentScreenIsOpen…`, `thirtyMore…` | OK-tested |
+| 71.6 | The trial is over and the salon hidden | 30 full days from now, found again at once | SIT `aSalonHidden…` | OK-tested |
+| 71.7 | It paid; its first payment is due today; it is closed; not approved yet | Refused, each with its reason | SIT `notForOneThatPaid…`, `thirtyMore…` | OK-tested |
+| 71.8 | Support or a field agent | 403 `SUPER_ADMIN_ONLY` | SIT `thirtyMore…` | OK-tested |
+| 71.9 | The message before the trial ends: 0, 1 or more people booked for the first time | Nothing; "1 person…"; "{n} people…", in his language | SIT `withNewCustomers…`, `anAutoPay…`, PNT | OK-tested |
+| 71.10 | Loyalty had ended with the trial, and the days are given then | It is on again, as after a return to Pro | read (22, 68) | OK-untested |
+| 71.11 | Razorpay charges on the old day although the cancel was asked | Refunded, as for every stopped AutoPay | SIT `aChargeMadeAfterTheAutoPayStop…` | OK-tested |
+| 71.12 | Paid a minute or a day ago, and Razorpay's message didn't come (Rs 999) | Razorpay is asked first: refused until it is counted ("Check payment again"), also with AutoPay still on, then "paid already" | SIT `whilePaymentScreenIsOpen…`, `aPaymentWhoseMessageWasLost…`, `aPaymentWhoseMessageIsLost…` | OK-tested |
+| 71.13 | Razorpay doesn't answer, or needs more than 10 seconds for all of it | 503, nothing given; payments' messages and the owner's taps don't wait meanwhile | SIT `aPaymentWhoseMessageWasLost…`, `allQuestionsTogether…` | OK-tested |
+| 71.14 | Taken at 10:58, stopped at 11:00, days given, told at 11:05 (Rs 999) | Counts; at once on By hand and in an email with what to give back; once; never refunded by itself | SIT `aFailedFirstPayment…` | OK-tested |
+| 71.15 | Taken by Razorpay after the stop | Refunded by itself; nothing for our team | SIT `oneMadeAfterTheStop…` | OK-tested |
+| 71.16 | Bought in Google Play's sheet just before, told after | As 71.14. Its renewal a month later is for the time after the free days | `InAppSubscriptionIntegrationTest` `aPurchaseGoogleTellsUs…` | OK-tested |
+| 71.17 | A change to Pro (Rs 1,999) waits, or Google Play runs, or a slow Google Play payment isn't finished | Refused | SIT `whileAPlanChangeWaits…` | OK-tested |
+| 71.18 | He taps "Set up AutoPay" at that very moment | Refused; and one that a slow server makes later is cancelled, never offered with the old day | SIT `aPaymentScreenMadeAtThatVeryMoment…` | OK-tested |
+| 71.19 | The first Rs 999 is taken, its message is lost, our team stops AutoPay | "Check payment again" reads the stopped one too: the month is counted. One made after the stop goes back by itself | SIT `aPaymentWhoseMessageIsLost…` | OK-tested |
+| 71.20 | Its message arrives while Razorpay is asked | Taken at once, and the days are refused: "paid already" | SIT `aPaymentToldWhileRazorpayIsAsked…` | OK-tested |
+| 71.21 | Two super admins at that moment; or the owner opens and stops a payment | Given once, the second one reads "had them"; 409 `TRY_AGAIN` | SIT `twoClicksWhileRazorpay…` | OK-tested |
+| 71.22 | A subscription made with the test keys | 409 `NOT_AT_RAZORPAY` with its id, never "try again in a minute"; given once somebody searched for exactly that one; what Razorpay knows of the others still counts | SIT `aSubscriptionRazorpayDoesntKnow…`, `theWordOfWhoSearched…` | OK-tested |
+| 71.22b | His own subscription and 20 stopped ones, all made with the test keys | All 21 can be sent back as searched for; 22 are refused | SIT `theSalonsOwnAndTwentyStopped…` | OK-tested |
+| 71.23 | 0 new customers: nobody booked, nobody tapped Start, or the salon cancelled | The answer and the timeline say which; it refuses nothing | SIT `whenNobodyIsCounted…` | OK-tested |
+| 71.24 | AutoPay is stopped a day after the trial's end; when the salon is hidden | "until" the last day customers find it; no day, "is hidden" | SIT `theDayToldAfterAStop…` | OK-tested |
+
+## 72. Deleting the account while online booking is paused (27 Dec 2026; V332)
+
+`BPI` = `BookingPausesIntegrationTest`. README: "Deleting an account".
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 72.1 | Paused after 3 misses, he deletes the account | It goes; he is told before until which day the number stays paused | BPI `theAccountGoes…` | OK-tested |
+| 72.2 | He signs up again with the same number, once or twice | 403 `BOOKING_BLOCKED` with the same day | BPI `theAccountGoes…` | OK-tested |
+| 72.3 | The pause ends | He can book; the mark is deleted within the hour | BPI `theAccountGoes…` | OK-tested |
+| 72.4 | Somebody reads the table | A 64-letter mark and a moment; no number, no name | BPI `theAccountGoes…` | OK-tested |
+| 72.5 | 1 or 2 misses | Nothing is kept | BPI `whoIsntPaused…` | OK-tested |
+| 72.6 | He moves the account to another number and signs up anew with the old one | The old number is paused too | BPI `movingThePausedAccount…` | OK-tested |
+| 72.7 | A miss is taken back by support after he moved | His account is free; only the old number stays paused | BPI `movingThePausedAccount…` | OK-tested |
+| 72.8 | The salon was wrong about a miss, and he deleted the account before writing to us | The number stays paused, at most 30 days: nobody can take that back by hand | - | INCONVENIENCE (known) |
+| 72.9 | He signs up with a number never used here | He can book: as for anybody new | - | N/A-v1 |
+| 72.10 | Somebody else gets the number within the 30 days | Paused for them too, until the end | - | INCONVENIENCE (known, rare) |
+
+## 73. "Tell me when one opens" (27 Dec 2026; V333, V334)
+
+`SCI` = `SupportChatIntegrationTest`. README: "Find a ticket" and below. Screens: the admin website's builder, from the contract.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 73.1 | She asks, with another request open | A ticket of its own, on the team's list with the place, oldest first | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.2 | Nobody answers for 8 days | Late, as any ticket | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.3 | Answered, no salon for 60 days | Never due soon nor late; still open on its list | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.4 | She writes about a booking afterwards, and that is solved | Goes to the other request; this one stays open | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.5 | A salon opened: "Send & resolve" | Off the open list, in `ALL` | SCI `whoAsksToBeTold…` | OK-tested |
+| 73.6 | She writes on it again from "My requests" 40 days later | Waits for us, 7 days from now, not late at once | SCI `writingAgain…` | OK-tested |
+| 73.7 | A fourth place while three are open | Added to the newest, both places on the list | SCI `writingAgain…` | OK-tested |
+| 73.8 | Somebody resolves it when answering "we'll write to you" | It leaves the open list and its place is erased: she is forgotten | read | INCONVENIENCE (the list says so) |
+| 73.9 | She typed a problem and the request in one message | One request: our answer has to cover both | read | INCONVENIENCE |
+| 73.10 | She sends the app's own words, nothing added | No answer needed: "no salon yet" at once, nobody rung, no day, no email that promises one; words of her own wait for us as before | SCI `inTheAppsOwnWords…` | OK-tested |
+| 73.11 | She was told of a salon ("Send & resolve") | The place is gone from the messages and our emails; her other request keeps its own | SCI `thePlaceIsErased…` | OK-tested |
+| 73.12 | She deletes her account | The request ends, every word of it goes; the place is in no copy | SCI `whoDeletesTheAccount…` | OK-tested |
+| 73.13 | 12 months without a salon | It ends by itself, the place is erased; nobody writes to her | SCI `afterTwelveMonths…` | OK-tested |
+| 73.14 | She wrote her area below the place, above the sentence, without a place, or in a later message | Once told all of it goes, also from the title and our emails; the app's sentence stays, or "-" where all was her own. A picture she sent goes within the hour | SCI `onceToldOnlyTheApps…`, `TellMeWordsTest` | OK-tested |
+| 73.15 | The app's sentence is changed and the server doesn't know the new one | It counts as her own words: "-". Nothing of hers stays | `TellMeWordsTest` | OK-tested |
+| 73.16 | Thousands wait for a salon | They are no work: not read for the team's notifications, not counted when a new ticket is given to somebody | SCI `whatWaitsOnlyForASalon…` | OK-tested |
+
+## 74. Every message is in the app's Messages list (27 Dec 2026; V335)
+
+`AUT` = `AudienceTest`, `RLT` = `ReadersLanguageTest`, `CFI` = `CantFindIntegrationTest`, `SIT` = `SubscriptionIntegrationTest`, `MUT` = `MigrationUpgradeIntegrationTest`.
+README: "In-app message list".
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 74.1 | An owner with notifications off: the trial ends, free days are given | Both in the salon app's list, newest first, counted by the bell; "Mark all read" clears them | SIT `theOwnerFindsEveryMessage…` | OK-tested |
+| 74.2 | His helper and his barber open their lists | Nothing about money: it was never written for them | SIT `theOwnerFindsEveryMessage…` | OK-tested |
+| 74.3 | A customer who couldn't find the salon: nobody answered yet, then an answer, later her miss is taken away | All three in the customer app's list, none in the salon app's | CFI `ourTeamSees…` | OK-tested |
+| 74.4 | The account moved to a new number; an email was added | In both apps' lists; read in one is read in the other | `AuthIntegrationTest` `signedInThePhone…`, AUT | OK-tested |
+| 74.5 | The day of the release: months of old messages about money | In their place by date, as read; the bell's number doesn't move. One waiting for its time comes unread | MUT `messagesTheListsDidntShow…` | OK-tested |
+| 74.6 | Somebody writes a new message with a first word nobody knows | The tests fail until it has a place | AUT `everyMessageTheCodeWrites…`, RLT `aTypeInNoAppsList…` | OK-tested |
+| 74.7 | A kirana's order (switched off today) | The customer's messages (`CUSTOMERKIRANA_…`) in the customer app, the shop's (`KIRANA_…`) in the salon app | `KiranaOrdersIntegrationTest` `theCustomerCorrects…`, AUT | OK-tested |
+| 74.8 | Today's apps get a type they have no picture for | A plain picture, the title and text as sent; a tap opens its page, else marks it read (salon app: Today, saying what it was about) | read in both apps | OK-untested |
+| 74.9 | He handed the salon over and works elsewhere as a barber | He keeps the money messages he got as its owner; the new owner has none of them | read | OK-untested |
+| 74.10 | The account is deleted | All its messages are emptied and in no list, whatever their type | as before (no type is asked) | OK-tested |

@@ -101,6 +101,9 @@ public class NotificationSendJob {
     private static final String STAFF_KEY = "sms-staff-person:";
     /** A salon's offer: the only messages with sending hours of their own here. */
     private static final String OFFER = "BOOKING_OFFER";
+    /** A loyalty reward's last day (LoyaltyEndsJob): many at once when many salons end, and nothing for the night. */
+    private static final String LOYALTY_ENDS = "BOOKING_LOYALTY_ENDS";
+    private static final java.time.LocalTime LOYALTY_FROM = java.time.LocalTime.of(10, 0);
     private static final java.time.ZoneId INDIA = java.time.ZoneId.of("Asia/Kolkata");
     private static final java.time.LocalTime OFFERS_FROM = java.time.LocalTime.of(9, 0);
     private static final java.time.LocalTime OFFERS_UNTIL = java.time.LocalTime.of(21, 0);
@@ -233,9 +236,10 @@ public class NotificationSendJob {
         return handled;
     }
 
-    /** Messages about bookings, codes and the like first; a salon's offers after them. */
+    /** Messages about bookings, codes and the like first; rewards' last days and salons' offers after them. */
     static List<NotificationJob> offersLast(List<NotificationJob> due) {
-        return due.stream().sorted(java.util.Comparator.comparing(j -> OFFER.equals(j.type()))).toList();
+        return due.stream().sorted(java.util.Comparator.comparing(
+                j -> OFFER.equals(j.type()) || LOYALTY_ENDS.equals(j.type()))).toList();
     }
 
     /** What sending one message came to: its outcome and devices that are gone. */
@@ -505,12 +509,23 @@ public class NotificationSendJob {
                 // It waited too long (the server or the push service was down): nobody's phone rings at night for an offer
                 return new Sent(Outcome.finished(job.id(), JobStatus.CANCELLED, now(), lease), List.of());
             }
+            if (LOYALTY_ENDS.equals(job.type()) && !offerHours(now())) {
+                // The same, but they are told only once: in the morning, if it is still true then
+                return new Sent(Outcome.retry(job.id(), morning(now()), lease), List.of());
+            }
             return deliverPush(job, lease, targets);
         } catch (RuntimeException e) {
             // One bad message must not stop the rest; it becomes due again when its lease runs out
             log.warn("Sending notification {} failed: {}", job.id(), e.getClass().getSimpleName());
             return null;
         }
+    }
+
+    /** The next 10 AM in India. */
+    static Instant morning(Instant now) {
+        java.time.ZonedDateTime t = now.atZone(INDIA);
+        java.time.ZonedDateTime today = t.with(LOYALTY_FROM);
+        return (today.isAfter(t) ? today : today.plusDays(1)).toInstant();
     }
 
     /** Runs a call to one provider while holding one of its perHost slots (waiting for one if all are taken). */
@@ -655,7 +670,7 @@ public class NotificationSendJob {
 
     /** Messages to the salon's people (the partner app's types), not to customers. */
     static boolean isStaffMessage(NotificationJob job) {
-        return Audience.PARTNER.typeGroups().contains(job.type().split("_", 2)[0]);
+        return Audience.PARTNER.shows(job.type());
     }
 
     private static String personKey(NotificationJob job) {

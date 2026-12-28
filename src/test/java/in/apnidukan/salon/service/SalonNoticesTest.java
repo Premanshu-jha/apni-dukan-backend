@@ -59,7 +59,8 @@ class SalonNoticesTest {
                 : List.of(new ShopMemberships.Member(owner, "OWNER"), new ShopMemberships.Member(helper, "HELPER"),
                         new ShopMemberships.Member(barberLogin, "BARBER")));
         when(users.find(any())).thenReturn(Map.of(customer, new UserDirectory.Person(customer, "Ravi", "9000000101")));
-        SalonNotices notices = new SalonNotices(notifications, memberships, staff, users, ownerSms);
+        SalonNotices notices = new SalonNotices(notifications, memberships, staff, users,
+                mock(in.apnidukan.salon.repo.BookingAlertStore.class), ownerSms);
         Instant start = NOW.plusSeconds(3 * 3600);
         Appointment a = new Appointment(UUID.randomUUID(), salon, raju, AppointmentKind.BOOKING, null, null, customer,
                 "AB12CDE", null, "4827", start, start.plusSeconds(1800), AppointmentStatus.CONFIRMED, null, null, null,
@@ -120,7 +121,8 @@ class SalonNoticesTest {
         me.linkLogin(owner, NOW);
         when(staff.findById(raju)).thenReturn(java.util.Optional.of(me));
         when(staff.findAllById(any())).thenReturn(List.of(me));
-        SalonNotices notices = new SalonNotices(notifications, memberships, staff, users, false);
+        SalonNotices notices = new SalonNotices(notifications, memberships, staff, users,
+                mock(in.apnidukan.salon.repo.BookingAlertStore.class), false);
         Instant start = NOW.minusSeconds(600);
         Appointment a = new Appointment(UUID.randomUUID(), salon, raju, AppointmentKind.WALK_IN, null, null, null,
                 null, "Guest", null, start, start.plusSeconds(1800), AppointmentStatus.CONFIRMED, null, null, null,

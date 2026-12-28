@@ -131,7 +131,7 @@ public class OrderFlow {
                     "CANCELLED", now);
             return;
         }
-        tellCustomer(o, "KIRANA_ORDER_CHANGED", now, "Order #" + o.orderNo() + ": some items aren't available",
+        tellCustomer(o, "CUSTOMERKIRANA_CHANGED", now, "Order #" + o.orderNo() + ": some items aren't available",
                 "₹" + KhataService.rupeesOf(p.itemsPaise()) + " is refunded. The rest of your order is on its way.");
     }
 
@@ -173,7 +173,7 @@ public class OrderFlow {
             boolean allCancelled = orders.ordersOf(c.id()).stream()
                     .allMatch(x -> x.id().equals(o.id()) || "CANCELLED".equals(x.status()));
             refund(c, o, refund + (allCancelled ? c.platformPaise() : 0), partStatus, now);
-            tellCustomer(o, "KIRANA_ORDER_CANCELLED", now, "Order #" + o.orderNo() + " cancelled", reason);
+            tellCustomer(o, "CUSTOMERKIRANA_CANCELLED", now, "Order #" + o.orderNo() + " cancelled", reason);
         }
     }
 
@@ -273,6 +273,7 @@ public class OrderFlow {
         }
     }
 
+    /** {@code type}: CUSTOMERKIRANA_..., for the customer app's list; KIRANA_... is the shop's side (Audience). */
     void tellCustomer(Order o, String type, Instant now, String title, String body) {
         notifications.queue(new Notice(o.customerId(), type, o.id(), now, title, body, "/kirana/orders/" + o.id(),
                 null));

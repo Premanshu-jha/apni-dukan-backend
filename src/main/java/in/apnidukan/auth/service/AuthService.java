@@ -696,6 +696,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             }
             // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
             if (!oldPhone[0].equals(newPhone)) {
+                phoneListeners.forEach(l -> l.phoneRecovered(userId, oldPhone[0], newPhone));
                 movedAlerts.moved(userId, newPhone.substring(6), null);   // no sign-in of the account moves it
                 seen[0] = numberSeen.changed(userId);
             }
@@ -1117,6 +1118,23 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
         String code = otp.issue(OtpPurpose.DELETE_ACCOUNT, user.getPhone(), ip);
         sendSms(to, () -> sms.sendOtp(user.getPhone(), code));
+    }
+
+    /** What the person should know before deleting: until when online booking stays paused for the number (null: it isn't), and
+     * that day in India, for "until {day}". */
+    public record BeforeDeleting(Instant bookingPausedUntil, java.time.LocalDate bookingPausedUntilDay) {
+
+        static BeforeDeleting of(Instant until) {
+            return new BeforeDeleting(until, until == null ? null : until.minusNanos(1).atZone(java.time.ZoneId.of("Asia/Kolkata"))
+                    .toLocalDate());
+        }
+    }
+
+    public BeforeDeleting beforeDeleting(UUID userId) {
+        me(userId);
+        Instant at = Instant.now(clock);
+        return BeforeDeleting.of(deletionListeners.stream().map(l -> l.pauseThatStays(userId, at)).flatMap(java.util.Optional::stream)
+                .max(Instant::compareTo).orElse(null));
     }
 
     /**

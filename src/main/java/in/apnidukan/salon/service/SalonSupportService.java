@@ -61,6 +61,7 @@ public class SalonSupportService {
 
     /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
     private final in.apnidukan.common.context.WhatsAppNumbers numbers;
+    private final BookingPauses pauses;
 
     public SalonSupportService(UserDirectory users, StrikeStore strikes, AppointmentStore appointments,
                                ShopDirectory shops, in.apnidukan.salon.repo.CustomerStore customers,
@@ -69,7 +70,8 @@ public class SalonSupportService {
                                in.apnidukan.salon.repo.SupportLog log,
                                in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock, SalonNotices notices,
                                in.apnidukan.common.notify.SecurityAlerts alerts,
-                               in.apnidukan.common.context.WhatsAppNumbers numbers) {
+                               in.apnidukan.common.context.WhatsAppNumbers numbers, BookingPauses pauses) {
+        this.pauses = pauses;
         this.alerts = alerts;
         this.notices = notices;
         this.numbers = numbers;
@@ -86,8 +88,11 @@ public class SalonSupportService {
         this.clock = clock;
     }
 
-    /** @param blockedUntil while booking online is blocked for the customer: until when; else null */
-    public record CustomerStrikes(UUID customerId, Instant blockedUntil, List<StrikeView> strikes) {
+    /**
+     * @param blockedUntil while booking online is blocked for the customer: until when; else null
+     * @param numberPaused it is, or longer, because of an account with this number that was deleted (its strikes aren't in the list)
+     */
+    public record CustomerStrikes(UUID customerId, Instant blockedUntil, List<StrikeView> strikes, boolean numberPaused) {
 
         public CustomerStrikes {
             strikes = List.copyOf(strikes);
@@ -115,7 +120,8 @@ public class SalonSupportService {
         Map<UUID, ShopCard> salons = shops.findAll(found.stream().map(Strike::shopId).collect(Collectors.toSet()));
         List<StrikeView> list = found.stream().map(s -> view(s, salons)).toList();
         Optional<Instant> until = BookingService.blockedUntil(list.stream().map(StrikeView::struckAt).toList(), now);
-        return new CustomerStrikes(customer, until.orElse(null), list);
+        Optional<Instant> number = pauses.ofNumber(users.normalizePhone(phone), now).filter(n -> until.isEmpty() || n.isAfter(until.get()));
+        return new CustomerStrikes(customer, number.or(() -> until).orElse(null), list, number.isPresent());
     }
 
     /** Takes back the strike from this booking, and tells its customer. 404 STRIKE_NOT_FOUND if it has none. */

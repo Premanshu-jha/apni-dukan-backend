@@ -278,6 +278,9 @@ public class PlaySubscriptions {
             }
             // The period's order in the payments ledger (analytics); each renewal is a new order
             if (play.orderId() != null) {
+                if (ledger.chargeAmount(play.orderId()).isEmpty()) {
+                    subscriptions.paidForFreeDays(salon.shopId(), play.orderId(), paise, paidAt(play.expiresAt(), asked), true, now);
+                }
                 ledger.charge(new PaymentLedger.Charge(salon.shopId(), PaymentLedger.Source.GOOGLE_PLAY,
                         play.orderId(), paise, null, paidAt(play.expiresAt(), asked), play.expiresAt(), play.test(),
                         false, planName, proration ? PaymentLedger.DIFFERENCE : PaymentLedger.CYCLE, null), now);

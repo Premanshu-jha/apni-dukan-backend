@@ -78,7 +78,7 @@ public class SupportChatController {
         chat.requireCalm(userId);
         Sent sent = chat.write(userId, new SupportChat.Message(body.app(),
                 body.clientMessageId(), body.message(), body.fileIds(), body.topic(), body.bookingId(),
-                body.about()));
+                body.about(), Boolean.TRUE.equals(body.readyWords())));
         return ResponseEntity.status(sent.outcome() == Outcome.REPEATED ? HttpStatus.OK : HttpStatus.CREATED)
                 .body(sent);
     }
@@ -92,9 +92,10 @@ public class SupportChatController {
      * @param topic           the quick choice tapped; may be null
      * @param bookingId       one of their own bookings, with BOOKING or SALON_PROBLEM, from the customer app; may be null
      * @param about           the app screen it was written from (a key such as "bookings"); may be null
+     * @param readyWords      only for about "salons/tell-me": the words are the app's own, nothing was added; it needs no answer
      */
     public record Write(@NotNull TicketSource app, @NotNull UUID clientMessageId, @Size(max = 6000) String message,
                         @Size(max = 5) List<@NotNull UUID> fileIds, SupportTopic topic, UUID bookingId,
-                        @Size(max = 60) String about) {
+                        @Size(max = 60) String about, Boolean readyWords) {
     }
 }

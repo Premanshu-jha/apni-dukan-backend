@@ -600,6 +600,10 @@ class AuthIntegrationTest {
         assertThat(messageTo(LAST_SMS, PHONE)).contains("account moved to a new number ending 0003");
         // No verified email (no email notice): told in the app, on the devices from before the move and in the bell
         assertMovedInTheApp(id, "chg", "0003");
+        for (String app : java.util.List.of("customer", "partner")) {
+            assertThat(String.valueOf(get("/me/notifications?app=" + app, (String) done.body().get("accessToken")).body()))
+                    .as(app).contains("ACCOUNT_MOVED");
+        }
         assertThat(((Map<?, ?>) signIn(newPhone).body().get("user")).get("id")).isEqualTo(id);
         assertThat(((Map<?, ?>) signIn(PHONE).body().get("user")).get("id")).isNotEqualTo(id);
     }

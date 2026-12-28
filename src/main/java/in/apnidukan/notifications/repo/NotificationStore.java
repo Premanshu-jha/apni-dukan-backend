@@ -1,7 +1,9 @@
 package in.apnidukan.notifications.repo;
 
 import in.apnidukan.common.notify.MessageText;
+import in.apnidukan.common.notify.Notifications.Fate;
 import in.apnidukan.common.notify.Notifications.Notice;
+import in.apnidukan.common.notify.Notifications.Queued;
 import in.apnidukan.notifications.domain.Audience;
 import in.apnidukan.notifications.domain.Channel;
 import in.apnidukan.notifications.domain.InboxItem;
@@ -76,21 +78,39 @@ public class NotificationStore {
     }
 
     /** One message on one channel for each pair, in batched statements (a salon suspended with 2,000 bookings). */
-    public void insertAll(List<Map.Entry<Notice, Channel>> rows, Instant now) {
+    public List<Queued> insertAll(List<Map.Entry<Notice, Channel>> rows, Instant now) {
         if (rows.isEmpty()) {
-            return;
+            return List.of();
         }
+        List<Queued> written = rows.stream().map(row -> new Queued(UUID.randomUUID(), row.getKey().type())).toList();
         jdbc.batchUpdate("INSERT INTO notification_jobs (id, user_id, channel, type, ref_id, title, body, url, "
                         + "sms_variables, send_at, status, attempts, next_try_at, created_at, about_user_id) "
                         + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)",
-                rows.stream().map(row -> {
-                    Notice n = row.getKey();
-                    Channel channel = row.getValue();
+                java.util.stream.IntStream.range(0, rows.size()).mapToObj(i -> {
+                    Notice n = rows.get(i).getKey();
+                    Channel channel = rows.get(i).getValue();
                     Instant sendAt = n.sendAt().isBefore(now) ? now : n.sendAt();
-                    return new Object[] {UUID.randomUUID(), n.userId(), channel.name(), n.type(), n.refId(),
+                    return new Object[] {written.get(i).id(), n.userId(), channel.name(), n.type(), n.refId(),
                         n.title(), n.body(), n.url(), channel == Channel.SMS ? encode(n.smsVariables()) : null,
                         at(sendAt), at(sendAt), at(now), n.aboutUserId()};
                 }).toList());
+        return written;
+    }
+
+    /** See Notifications.fates. By primary key, in the weeks since {@code from} only. */
+    public Map<UUID, Fate> fates(java.util.Collection<UUID> ids, Instant from) {
+        Map<UUID, Fate> out = new java.util.HashMap<>();
+        if (!ids.isEmpty()) {
+            jdbc.query("SELECT id, CASE WHEN status = 'SENT' OR cardinality(sent_devices) > 0 THEN 'REACHED' WHEN status = 'PENDING' "
+                    + "THEN 'WAITING' WHEN status = 'FAILED' THEN 'REFUSED' ELSE 'NO_DEVICE' END AS fate FROM notification_jobs "
+                    + "WHERE id = ANY (?) AND created_at >= ?", ps -> {
+                ps.setArray(1, ps.getConnection().createArrayOf("uuid", ids.toArray()));
+                ps.setObject(2, at(from));
+            }, rs -> {
+                out.put(rs.getObject("id", UUID.class), Fate.valueOf(rs.getString("fate")));
+            });
+        }
+        return out;
     }
 
     /** cancelPending for many subjects in one statement. */

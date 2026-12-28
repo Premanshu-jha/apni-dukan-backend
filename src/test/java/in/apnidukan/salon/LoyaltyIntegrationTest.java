@@ -378,7 +378,8 @@ class LoyaltyIntegrationTest {
         assertThat(number(other)).containsEntry("available", false).containsEntry("count", null)
                 .containsEntry("reward", null);
         // The earned reward is still given within 30 days
-        assertThat(number(PHONE)).containsEntry("available", false).containsEntry("reward", Map.of("percent", 50));
+        assertThat(number(PHONE)).containsEntry("available", false)
+                .containsEntry("reward", Map.of("percent", 50, "lastDay", "2027-02-09"));
         CLOCK.set(dropped.plus(Duration.ofDays(29)));
         Reply used = walkIn(PHONE, ravi, List.of(haircut), null);
         assertThat(map(((List<?>) map(used.body()).get("services")).get(0))).containsEntry("pricedAs", "LOYALTY");
@@ -386,7 +387,7 @@ class LoyaltyIntegrationTest {
         assertThat(count("loyalty_rewards WHERE status = 'USED'")).isEqualTo(1);
         // Another earned reward, after the 30 days: list price
         earnedReward(other, 50);
-        CLOCK.set(dropped.plus(Duration.ofDays(30)).plus(Duration.ofMinutes(1)));
+        CLOCK.set(india("2027-02-10T00:01"));
         Reply late = walkIn(other, ravi, List.of(haircut), null);
         assertThat(map(((List<?>) map(late.body()).get("services")).get(0))).containsEntry("pricedAs", "LIST")
                 .containsEntry("pricePaise", 15000);
@@ -620,7 +621,7 @@ class LoyaltyIntegrationTest {
     }
 
     @Test
-    void theThirtyDaysStartWhenThePlanChangedAndEndToTheSecond() {
+    void theThirtyDaysStartOnTheDayThePlanChangedAndEndWithTheLastOne() {
         // The salon's Pro trial ends at 1 PM today, unpaid (its subscription: no salon_plans row)
         jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
         Instant trialEnd = NOW.plus(Duration.ofHours(1));
@@ -635,26 +636,27 @@ class LoyaltyIntegrationTest {
         earnedReward("9848012347", 50);
         jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE who = 'P9848012347'", "U" + venu);
         assertThat(number(PHONE)).as("in the trial: Pro").containsEntry("available", true);
-        // 3a: the hourly check sees it 50 minutes late; the 30 days count from the trial's end, not from then
-        CLOCK.set(trialEnd.plus(Duration.ofMinutes(50)));
+        // 3a: the hourly check sees it a day late; the 30 days count from the day the trial ended, not from then
+        Instant ended = india("2026-12-18T00:00");
+        CLOCK.set(trialEnd.plus(Duration.ofDays(1)));
         assertThat(loyaltyJob.checkPlans()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT pro_until FROM loyalty_settings WHERE shop_id = ?", Timestamp.class,
-                salon).toInstant()).isEqualTo(trialEnd);
+                salon).toInstant()).isEqualTo(ended);
         // The owner pays a month of Grow in the grace (the salon stays live)
         jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, paid_plan = 'GROW', bookable_until = ? "
                 + "WHERE shop_id = ?", Timestamp.from(trialEnd.plus(Duration.ofDays(31))),
                 Timestamp.from(trialEnd.plus(Duration.ofDays(34))), salon);
-        // 3b: 30 days less a second after: still given (the same clock time, no midnight rounding)
-        CLOCK.set(trialEnd.plus(Duration.ofDays(30)).minusSeconds(1));
-        assertThat(number(PHONE)).containsEntry("available", false).containsEntry("reward", Map.of("percent", 50));
+        // The last day's last second: still given, so "until 16 January" is true all that day
+        Map<String, Object> lastDay = Map.of("percent", 50, "lastDay", "2027-01-16");
+        CLOCK.set(india("2027-01-17T00:00").minusSeconds(1));
+        assertThat(number(PHONE)).containsEntry("available", false).containsEntry("reward", lastDay);
         String times = "/salons/" + salon + "/availability?services=" + haircut + "&date="
                 + java.time.LocalDate.ofInstant(CLOCK.instant(), INDIA).plusDays(1);
-        assertThat(map(get(times, venu).body())).as("C2: shown in the free times")
-                .containsEntry("reward", Map.of("percent", 50));
+        assertThat(map(get(times, venu).body())).as("C2: shown in the free times").containsEntry("reward", lastDay);
         Reply used = walkIn(PHONE, ravi, List.of(haircut), null);
         assertThat(map(((List<?>) map(used.body()).get("services")).get(0))).containsEntry("pricedAs", "LOYALTY");
-        // 30 days and a second after: expired, list price
-        CLOCK.set(trialEnd.plus(Duration.ofDays(30)).plusSeconds(1));
+        // A second into the next day: expired, list price
+        CLOCK.set(india("2027-01-17T00:00").plusSeconds(1));
         assertThat(number(other)).containsEntry("available", false).containsEntry("reward", null);
         Map<String, Object> after = map(get(times, venu).body());
         assertThat(after.get("reward")).as("C2: not shown a second later").isNull();
@@ -724,7 +726,7 @@ class LoyaltyIntegrationTest {
                 + "'EARNED', ?)", UUID.randomUUID(), salon, "P" + fresh, Timestamp.from(NOW));
         assertThat(number(fresh)).containsEntry("reward", Map.of("percent", 50));
         // The job, 2 a transaction here (5,000 on a server): every expired reward goes with the visits that earned it
-        assertThat(loyaltyStore.expireBatch(salon, NOW.minus(Duration.ofDays(10)), 2)).isEqualTo(2);
+        assertThat(loyaltyStore.expireBatch(salon, NOW.minus(Duration.ofDays(10)), NOW, 2)).isEqualTo(2);
         assertThat(loyaltyJob.expire()).isEqualTo(1);
         for (String p : phones) {
             assertThat(count("loyalty_rewards WHERE who = 'P" + p + "'")).as(p).isZero();
@@ -805,7 +807,7 @@ class LoyaltyIntegrationTest {
 
     @Test
     void theJobsGiveBackOfAnExpiredHeldRewardDeletesItAndAnyOtherGoesBackToEarned() {
-        // F2 through LoyaltyStore.giveBack (LoyaltyJob's safety net and a moved booking), the same rule as V245's trigger
+        // F2 through LoyaltyStore.giveBack (LoyaltyJob's safety net and a moved booking), the same rule as the trigger's
         earnedReward(PHONE, 50);
         earnedReward("9848012346", 50);
         UUID expiredId = jdbc.queryForObject("SELECT id FROM loyalty_rewards WHERE who = ?", UUID.class, "P" + PHONE);
@@ -816,12 +818,12 @@ class LoyaltyIntegrationTest {
                 UUID.randomUUID(), Timestamp.from(NOW), otherId);
         jdbc.update("UPDATE loyalty_settings SET expired_before = ? WHERE shop_id = ?",
                 Timestamp.from(NOW.minus(Duration.ofDays(1))), salon);
-        assertThat(loyaltyStore.giveBack(expiredId)).isTrue();
+        assertThat(loyaltyStore.giveBack(expiredId, false, NOW)).isTrue();
         assertThat(count("loyalty_rewards WHERE id = '" + expiredId + "'")).isZero();
         assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).isZero();
-        assertThat(loyaltyStore.giveBack(otherId)).isTrue();
+        assertThat(loyaltyStore.giveBack(otherId, false, NOW)).isTrue();
         assertThat(count("loyalty_rewards WHERE id = '" + otherId + "' AND status = 'EARNED'")).isEqualTo(1);
-        assertThat(loyaltyStore.giveBack(otherId)).as("not held any more").isFalse();
+        assertThat(loyaltyStore.giveBack(otherId, false, NOW)).as("not held any more").isFalse();
     }
 
     @Test

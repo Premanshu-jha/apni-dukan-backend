@@ -427,6 +427,31 @@ class InAppSubscriptionIntegrationTest {
     }
 
     @Test
+    void aPurchaseGoogleTellsUsAfterThirtyMoreFreeDaysWereGivenIsOurTeamsToGiveBackAndItsRenewalIsnt() {
+        trialOver();
+        Reply given = post("/admin/shops/" + salon + "/subscription/free-days", Map.of("reason", "No new customer yet"), boss);
+        assertThat(given.status()).as(given.text()).isEqualTo(200);
+        // Bought half a minute earlier in Google's sheet, which we can't close
+        String bought = purchase(salon, CLOCK.instant().atZone(java.time.ZoneOffset.UTC).plusMonths(1).toInstant(), true, false);
+        PURCHASES.put("gp-free-0001", bought.replace("\"autoRenewingPlan\"", "\"latestSuccessfulOrderId\":\"GPA.1111-2222-3333-44444\","
+                + "\"autoRenewingPlan\""));
+        for (int i = 0; i < 2; i++) {
+            assertThat(post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-free-0001"), owner).status()).isEqualTo(200);
+        }
+        assertThat(get("/admin/subscriptions/by-hand", boss).text()).contains("GPA.1111-2222-3333-44444")
+                .contains("\u20b9999 paid on 10 Nov 2026 in Google Play, free until 10 Dec 2026").contains("without revoke");
+        assertThat(count("payment_attention WHERE kind = 'PAID_FOR_FREE_DAYS'")).isOne();
+        assertThat(count("payment_follow_ups")).as("nothing is refunded by itself").isZero();
+        // It renews a month later: that is for the time after them
+        CLOCK.advance(Duration.ofDays(30));
+        String renewed = purchase(salon, TUESDAY_10_00.atZone(java.time.ZoneOffset.UTC).plusMonths(2).toInstant(), true, true);
+        PURCHASES.put("gp-free-0001", renewed.replace("\"autoRenewingPlan\"", "\"latestSuccessfulOrderId\":\"GPA.1111-2222-3333-44444..0\","
+                + "\"autoRenewingPlan\""));
+        assertThat(post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-free-0001"), owner).status()).isEqualTo(200);
+        assertThat(count("payment_attention")).isOne();
+    }
+
+    @Test
     void aPurchaseBeforeTheSalonsTrialStartedSaysOurTeamApprovesIt() {
         jdbc.update("DELETE FROM salon_subscriptions WHERE shop_id = ?", salon);   // not approved yet: no trial
         PURCHASES.put("gp-token-early", purchase(salon, TUESDAY_10_00.plus(Duration.ofDays(30)), true, false));

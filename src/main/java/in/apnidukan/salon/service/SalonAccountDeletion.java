@@ -12,14 +12,12 @@ import in.apnidukan.salon.repo.RatingStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
 import in.apnidukan.salon.repo.SalonVersionStore;
-import in.apnidukan.salon.repo.StrikeStore;
 import in.apnidukan.salon.repo.OfferMessageStore;
 import in.apnidukan.salon.repo.SalonSaveStore;
 import in.apnidukan.salon.repo.SalonStopStore;
 import in.apnidukan.salon.repo.SalonSummaryStore;
 import in.apnidukan.salon.repo.VisitFollowUpStore;
 import in.apnidukan.common.error.ApiException;
-import in.apnidukan.salon.domain.SalonTime;
 import org.springframework.http.HttpStatus;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -28,8 +26,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.format.DateTimeFormatter;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -51,8 +47,8 @@ import java.util.UUID;
  * </ul>
  * Past bookings and strikes stay as they are.
  *
- * Deleting is refused (409) while online booking is blocked, or when a booking starts within the hour or is in
- * progress: otherwise deleting and signing up again would be a way round a block or a late-cancel strike.
+ * Deleting is refused (409) when a booking starts within the hour or is in progress: otherwise deleting and signing up again would be
+ * a way round a late-cancel strike. A pause of online booking doesn't stand in the way: it stays on the number (BookingPauses).
  */
 @Component
 @Order(10)
@@ -67,7 +63,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final SalonAccessStore access;
     private final ShopMemberships memberships;
     private final SalonNotices notices;
-    private final StrikeStore strikes;
+    private final BookingPauses pauses;
     private final SalonVersionStore versions;
     private final RatingStore ratings;
     private final VisitFollowUpStore followUps;
@@ -83,16 +79,13 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final PrivacyVault vault;
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
 
-    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
-            .withZone(SalonTime.ZONE);
-
     /** The account's number's WhatsApp day count goes with the account. */
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
     private final in.apnidukan.common.context.UserDirectory users;
 
     SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff,
                          in.apnidukan.salon.repo.SalonPageStore pages, SalonAccessStore access,
-                         ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
+                         ShopMemberships memberships, SalonNotices notices, BookingPauses pauses,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
                          SalonStopStore stops, SalonSaveStore saves, CardSendStore cardSends,
                          in.apnidukan.salon.repo.WorkPhotoStore workPhotos, in.apnidukan.salon.repo.PriceAnswerStore priceAnswers,
@@ -117,7 +110,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         this.summaries = summaries;
         this.ratings = ratings;
         this.followUps = followUps;
-        this.strikes = strikes;
+        this.pauses = pauses;
         this.versions = versions;
         this.appointments = appointments;
         this.staff = staff;
@@ -130,12 +123,6 @@ class SalonAccountDeletion implements AccountDeletionListener {
     @Override
     @Transactional(readOnly = true)
     public void checkCanDelete(UUID userId, Instant now) {
-        BookingService.blockedUntil(strikes.since(userId, now.minus(BookingService.STRIKE_WINDOW)
-                .minus(BookingService.BLOCK_FOR)), now).ifPresent(until -> {
-                    throw new ApiException(HttpStatus.CONFLICT, "BOOKING_BLOCKED",
-                            "You can delete your account after your booking pause ends on " + DAY.format(until) + ".",
-                            Map.of("until", until.toString()));
-                });
         for (Appointment a : appointments.forCustomer(userId, true, now, null, PAGE)) {
             boolean soon = a.status() == AppointmentStatus.CONFIRMED
                     && Duration.between(now, a.startsAt()).compareTo(BookingService.LATE_CANCEL) < 0;
@@ -146,6 +133,12 @@ class SalonAccountDeletion implements AccountDeletionListener {
                         Map.of("bookingId", a.id().toString()));
             }
         }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Optional<Instant> pauseThatStays(UUID userId, Instant now) {
+        return pauses.until(userId, now);
     }
 
     @Override
@@ -164,6 +157,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         appointments.lockOpenForCustomer(userId, now);
         versions.bumpForCustomer(userId);
         checkCanDelete(userId, now);   // again, under the lock: nothing changed since the code was sent
+        pauses.keepOnNumber(userId, now);   // a pause of online booking stays on the number, no way round it
         for (Appointment a : appointments.forCustomer(userId, true, now, null, PAGE)) {
             if (a.status() == AppointmentStatus.CONFIRMED
                     && appointments.close(a.id(), AppointmentStatus.CANCELLED_BY_CUSTOMER, null, now)) {

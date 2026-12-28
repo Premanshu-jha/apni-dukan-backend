@@ -29,7 +29,8 @@ class SubscriptionStateTest {
             mock(GooglePlay.class), mock(PlayReports.class), mock(Notifications.class), mock(PlatformTransactionManager.class), Clock.fixed(NOW, ZoneOffset.UTC),
             "https://partner.clozest.in/icon-512.png", java.util.List.of(), mock(in.apnidukan.shops.repo.PaymentLedger.class),
             new PlanCatalog("", "plan_1", "", "", "", ""), mock(PlanChanges.class),
-            mock(PlanCheck.class), new PaymentFollowUps(true), mock(in.apnidukan.common.context.OnlineBookings.class));
+            mock(PlanCheck.class), new PaymentFollowUps(true), mock(in.apnidukan.common.context.OnlineBookings.class),
+            mock(in.apnidukan.shops.repo.FreeDaysStore.class), mock(in.apnidukan.common.notify.SecurityAlerts.class));
 
     private static Row row(Instant paidUntil, String status) {
         Instant access = paidUntil != null && paidUntil.isAfter(TRIAL_END) ? paidUntil : TRIAL_END;

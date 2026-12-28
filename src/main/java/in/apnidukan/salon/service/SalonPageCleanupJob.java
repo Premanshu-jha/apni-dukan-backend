@@ -4,6 +4,7 @@ import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.repo.CantFindStore;
 import in.apnidukan.salon.repo.KeptPictureStore;
 import in.apnidukan.salon.repo.PageCheckStore;
+import in.apnidukan.salon.repo.PausedNumberStore;
 import in.apnidukan.salon.repo.PriceAnswerStore;
 import in.apnidukan.salon.repo.WorkPhotoStore.Photo;
 import in.apnidukan.salon.repo.WorkPhotoStore;
@@ -20,7 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.IntSupplier;
 
-/** What of salons' pages is past its time goes, and what customers who couldn't find the salon sent, every hour, on one server: slices, each a short statement of its own. */
+/** What of salons' pages is past its time goes, pauses on numbers that are over, and what customers who couldn't find the salon sent, every hour, on one server: slices, each a short statement of its own. */
 @Component
 public class SalonPageCleanupJob {
 
@@ -45,11 +46,13 @@ public class SalonPageCleanupJob {
     private final KeptPictures kept;
     private final PriceAnswerStore prices;
     private final CantFindStore cantFind;
+    private final PausedNumberStore paused;
     private final JobLeases leases;
     private final Clock clock;
     private final boolean jobs;
 
     public SalonPageCleanupJob(PageCheckStore checks, WorkPhotoStore photos, WorkPictures pictures, KeptPictures kept, PriceAnswerStore prices, CantFindStore cantFind,
+                               PausedNumberStore paused,
                                JobLeases leases, Clock clock,
                                @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.checks = checks;
@@ -58,6 +61,7 @@ public class SalonPageCleanupJob {
         this.kept = kept;
         this.prices = prices;
         this.cantFind = cantFind;
+        this.paused = paused;
         this.leases = leases;
         this.clock = clock;
         this.jobs = jobs;
@@ -79,6 +83,7 @@ public class SalonPageCleanupJob {
         gone += all(() -> prices.purge(now.minus(KEEP_PRICE_ANSWERS), BATCH));
         gone += all(() -> cantFind.purge(now.minus(CantFind.KEEP), BATCH));
         gone += all(() -> cantFind.purgeFree(now.minus(CantFind.KEEP), BATCH));
+        gone += all(() -> paused.forgetOver(now, BATCH));
         gone += unusedFiles(now.minus(NEVER_SENT));
         gone += refused(now);
         gone += kept(now);

@@ -1,6 +1,7 @@
 package in.apnidukan.salon.repo;
 
 import in.apnidukan.common.config.ReadCopy;
+import in.apnidukan.common.context.SalonFacts;
 import org.springframework.stereotype.Repository;
 
 import java.sql.ResultSet;
@@ -405,6 +406,22 @@ public class DashboardStore {
         return reads.read(jdbc -> jdbc.queryForObject(FIRST_ONLINE + "SELECT count(*) FILTER (WHERE starts_at >= ? "
                         + "AND starts_at < ?), count(*) FILTER (WHERE starts_at >= ?) FROM p",
                 (rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)}, shopId, at(from), at(middle), at(middle)));
+    }
+
+    /**
+     * See SalonFacts.booked. One pass over the salon's bookings (ix_appointments_shop_time); a missed one's history says whether it was
+     * closed by itself (SalonDayService.markNoShows).
+     */
+    public SalonFacts.Booked booked(UUID shopId) {
+        return reads.read(jdbc -> jdbc.queryForObject("""
+                SELECT count(*), count(*) FILTER (WHERE status IN ('COMPLETED', 'IN_SERVICE')), count(*) FILTER (WHERE status = 'NO_SHOW'),
+                       count(*) FILTER (WHERE status = 'NO_SHOW' AND EXISTS (SELECT 1 FROM appointment_events e WHERE e.appointment_id = a.id
+                           AND e.event = 'NO_SHOW' AND e.detail = 'automatic')),
+                       count(*) FILTER (WHERE status = 'CANCELLED_BY_SALON'), count(*) FILTER (WHERE status = 'CANCELLED_BY_CUSTOMER'),
+                       count(*) FILTER (WHERE status = 'CONFIRMED')
+                FROM appointments a WHERE a.shop_id = ? AND a.kind = 'BOOKING' AND NOT EXISTS (SELECT 1 FROM shop_members m
+                    WHERE m.shop_id = a.shop_id AND m.user_id = a.customer_id)""", (rs, n) -> new SalonFacts.Booked(rs.getInt(1), rs.getInt(2),
+                rs.getInt(3), rs.getInt(4), rs.getInt(5), rs.getInt(6), rs.getInt(7)), shopId));
     }
 
     /** One of them: the visit, whose id is the customer's on Customers. */

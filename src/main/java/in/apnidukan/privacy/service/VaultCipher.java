@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
@@ -99,6 +100,22 @@ public class VaultCipher {
         c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, payload, 0, NONCE));
         c.updateAAD(context.getBytes(StandardCharsets.UTF_8));
         return c.doFinal(payload, NONCE, payload.length - NONCE);
+    }
+
+    /** HMAC-SHA256 of the value, in hex, under a key of its own for each purpose, made from the vault's key (see PrivacyVault.mark). */
+    public String mark(String purpose, String value) {
+        byte[] own = hmac(key.getEncoded(), "mark:" + purpose);
+        return HexFormat.of().formatHex(hmac(own, value));
+    }
+
+    private static byte[] hmac(byte[] key, String text) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            return mac.doFinal(text.getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 is always available in Java", e);
+        }
     }
 
     static String keyId(byte[] key) {

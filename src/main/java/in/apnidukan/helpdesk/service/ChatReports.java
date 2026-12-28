@@ -24,6 +24,6 @@ class ChatReports implements SupportReports {
     @Transactional(propagation = Propagation.MANDATORY)
     public void fromCustomer(UUID userId, UUID id, String text, String about) {
         chat.write(userId, new SupportChat.Message(TicketSource.CUSTOMER, id, text, List.of(),
-                SupportTopic.SALON_PROBLEM, null, about));
+                SupportTopic.SALON_PROBLEM, null, about, false));
     }
 }

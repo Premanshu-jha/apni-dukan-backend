@@ -22,13 +22,15 @@ import java.util.UUID;
  * @param callbackDoneAt  when support marked it called (or it was resolved); null while it waits
  * @param callbackDueAt   by when to call: the next 10 AM India time after it was asked; null for other tickets
  * @param topic          the quick choice last tapped in the support chat; null for none
+ * @param tellMe         "Tell me when one opens": it waits for a salon near her, not for us, once we answered ({@link #noDay})
  */
 public record Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,
                      UUID requesterId, String requesterEmail, String requesterName, UUID assigneeId,
                      Instant createdAt, Instant lastMessageAt, Instant resolvedAt, long version,
                      boolean senderVerified, String requesterPhone,
                      boolean notAcknowledged, boolean phoneConfirmed, Instant reopenedAt, boolean pro,
-                     Instant callbackAt, Instant callbackDoneAt, Instant callbackDueAt, SupportTopic topic) {
+                     Instant callbackAt, Instant callbackDoneAt, Instant callbackDueAt, SupportTopic topic,
+                     boolean tellMe) {
 
     /** Without a topic. */
     public Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,
@@ -39,7 +41,7 @@ public record Ticket(UUID id, long number, TicketSource source, TicketStatus sta
                   Instant callbackAt, Instant callbackDoneAt, Instant callbackDueAt) {
         this(id, number, source, status, subject, requesterId, requesterEmail, requesterName, assigneeId, createdAt,
                 lastMessageAt, resolvedAt, version, senderVerified, requesterPhone, notAcknowledged, phoneConfirmed,
-                reopenedAt, pro, callbackAt, callbackDoneAt, callbackDueAt, null);
+                reopenedAt, pro, callbackAt, callbackDoneAt, callbackDueAt, null, false);
     }
 
     /** The prefix of every ticket number, in the apps and in email subjects. */
@@ -55,11 +57,19 @@ public record Ticket(UUID id, long number, TicketSource source, TicketStatus sta
         return reopenedAt != null ? reopenedAt : createdAt;
     }
 
+    /**
+     * No day to be done by: "Tell me when one opens", answered. Nobody knows when a salon opens near her, so it is never late; it stays
+     * open on its own list until we have told her. While she waits for our answer it has its day as any ticket.
+     */
+    public boolean noDay() {
+        return tellMe && status == TicketStatus.WAITING;
+    }
+
     /** The same ticket, tagged as from a Pro salon. */
     public Ticket withPro() {
         return new Ticket(id, number, source, status, subject, requesterId, requesterEmail, requesterName, assigneeId,
                 createdAt, lastMessageAt, resolvedAt, version, senderVerified, requesterPhone, notAcknowledged,
-                phoneConfirmed, reopenedAt, true, callbackAt, callbackDoneAt, callbackDueAt, topic);
+                phoneConfirmed, reopenedAt, true, callbackAt, callbackDoneAt, callbackDueAt, topic, tellMe);
     }
 
     public String label() {

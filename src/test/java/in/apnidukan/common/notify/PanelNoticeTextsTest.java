@@ -79,20 +79,21 @@ class PanelNoticeTextsTest {
         assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_STOPPED", Map.of("day", day))))
                 .contains("AutoPay for your salon has stopped. Your salon stays on Clozest until 10 Dec 2026; open "
                         + "Clozest to pay and keep taking online bookings.");
-        Text pick = Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("what", Text.of("sub.freeTrial"), "day", day));
+        Text pick = Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("came", "", "what", Text.of("sub.freeTrial"), "day", day));
         assertThat(NoticeTexts.title(Language.EN, pick)).contains("Your free trial ends on 10 Dec 2026");
         assertThat(NoticeTexts.body(Language.EN, pick)).contains("Pick your plan and set up AutoPay in Clozest so "
                 + "customers can keep booking you. Your first payment is on 10 Dec 2026, or on the day you set up "
                 + "AutoPay if that's later.");
         // Neha's R4: the plan's own wording says the same
-        Text ending = Text.of("SUBSCRIPTION_ENDING", Map.of("what", Text.of("sub.freeTrial"), "day", day, "price",
+        Text ending = Text.of("SUBSCRIPTION_ENDING", Map.of("came", Text.of("sub.cameMany", Map.of("people", 4)), "what",
+                Text.of("sub.freeTrial"), "day", day, "price",
                 "Clozest Grow, ₹999 a month"));
-        assertThat(NoticeTexts.body(Language.EN, ending)).contains("Set up AutoPay (Clozest Grow, ₹999 a month) in "
+        assertThat(NoticeTexts.body(Language.EN, ending)).contains("4 people booked you on Clozest for the first time. Set up AutoPay (Clozest Grow, ₹999 a month) in "
                 + "Clozest so customers can keep booking you. Your first payment is on 10 Dec 2026, or on the day you "
                 + "set up AutoPay if that's later.");
         // Pooja's M3, and the first-payment day in every language (Lakshmi): filled in, the plan and its price named
         for (String key : List.of("SUBSCRIPTION_FIRST_CHARGE", "SUBSCRIPTION_FIRST_CHARGE_PAID")) {
-            Text first = Text.of(key, Map.of("day", day, "plan", "Clozest Grow", "price", IndianRupees.format(999)));
+            Text first = Text.of(key, Map.of("came", Text.of("sub.cameOne"), "day", day, "plan", "Clozest Grow", "price", IndianRupees.format(999)));
             for (Language l : Language.values()) {
                 assertThat(NoticeTexts.title(l, first)).as(l.code() + " " + key)
                         .hasValueSatisfying(t -> assertThat(t).contains("AutoPay").contains("2026").doesNotContain("{"));
@@ -108,7 +109,7 @@ class PanelNoticeTextsTest {
             assertThat(NoticeTexts.body(l, pick)).as(l.code()).hasValueSatisfying(b -> assertThat(b)
                     .contains("AutoPay").contains("2026").doesNotContain("{"));
             assertThat(NoticeTexts.body(l, ending)).as(l.code()).hasValueSatisfying(b -> assertThat(b)
-                    .contains("Clozest Grow, ₹999 a month").contains("2026").doesNotContain("{"));
+                    .contains("Clozest Grow, ₹999 a month").contains("2026").contains("4").doesNotContain("{"));
         }
         // Neha's 1b: a trial salon that picked no plan is asked to pick one at the end and once hidden too, with no
         // plan or price named
@@ -192,7 +193,8 @@ class PanelNoticeTextsTest {
         assertThat(NoticeTexts.body(Language.TE, named)).hasValueSatisfying(t -> assertThat(t)
                 .contains("పార్లర్\u200cలో").doesNotContain("పార్లర్లో"));
         for (String key : NoticeTexts.keys(Language.TE)) {
-            assertThat(NoticeTexts.template(Language.TE, key).orElse("")).as(key)
+            // {came} is a whole sentence with its space, never a name
+            assertThat(NoticeTexts.template(Language.TE, key).orElse("").replace("{came}", "")).as(key)
                     .doesNotContainPattern("\\}[\\u0C00-\\u0C7F]");
         }
         // No service name to say: te, kn and mr have their own words; hi and ta the same words with "visit"; English

@@ -30,6 +30,11 @@ public class PrivacyVaultService implements PrivacyVault {
     }
 
     @Override
+    public String mark(String purpose, String value) {
+        return cipher.mark(purpose, value);
+    }
+
+    @Override
     public void keep(Subject subject, String subjectId, String reason, Map<String, ?> data, Instant now) {
         if (data == null || data.isEmpty()) {
             return;

@@ -9,4 +9,8 @@ import java.util.UUID;
  */
 public interface PhoneChangeListener {
     void phoneChanged(UUID userId, String oldPhone, String newPhone);
+
+    /** The same for an account moved with its email because the old number was lost. Nothing by default: see HelpdeskPhoneChange. */
+    default void phoneRecovered(UUID userId, String oldPhone, String newPhone) {
+    }
 }

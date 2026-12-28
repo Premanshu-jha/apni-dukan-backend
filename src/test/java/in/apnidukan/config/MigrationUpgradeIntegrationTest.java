@@ -633,6 +633,39 @@ class MigrationUpgradeIntegrationTest {
         }
     }
 
+    @Test
+    void messagesTheListsDidntShowAppearAsReadAndLaterOnesUnread() {
+        String name = "upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        JdbcTemplate admin = new JdbcTemplate(new DriverManagerDataSource(TestContainers.jdbcUrl(),
+                TestContainers.DB_USER, TestContainers.DB_PASSWORD));
+        admin.execute("CREATE DATABASE " + name);
+        String url = TestContainers.jdbcUrl().replaceAll("/[^/]+$", "/" + name);
+        DriverManagerDataSource ds = new DriverManagerDataSource(url, TestContainers.DB_USER,
+                TestContainers.DB_PASSWORD);
+        try {
+            flyway(ds, MigrationVersion.fromVersion("334")).migrate();
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            UUID who = UUID.randomUUID();
+            jdbc.update("INSERT INTO users (id, phone, name, admin, created_at, updated_at) VALUES (?, '9000000001', 'P', false, now(), now())", who);
+            for (String type : List.of("SUBSCRIPTION_ENDED", "PLAN_CHANGE_REMIND", "CANT_FIND_ANSWERED", "STRIKE_REMOVED", "ACCOUNT_MOVED",
+                    "EMAIL_ADDED", "SALON_NEW_BOOKING", "BOOKING_CONFIRMED", "SHOP_APPROVED")) {
+                message(jdbc, who, type, "SENT", "-2 days");
+            }
+            message(jdbc, who, "CANT_FIND_NO_ANSWER", "PENDING", "3 minutes");   // not told yet
+            flyway(ds, MigrationVersion.LATEST).migrate();
+            assertThat(jdbc.queryForList("SELECT type FROM notification_jobs WHERE read_at IS NULL", String.class)).containsExactlyInAnyOrder(
+                    "SALON_NEW_BOOKING", "BOOKING_CONFIRMED", "SHOP_APPROVED", "CANT_FIND_NO_ANSWER");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM notification_jobs", Integer.class)).as("none is taken away").isEqualTo(10);
+        } finally {
+            admin.execute("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)");
+        }
+    }
+
+    private static void message(JdbcTemplate jdbc, UUID who, String type, String status, String when) {
+        jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, title, body, send_at, status, attempts, next_try_at, created_at) "
+                + "SELECT gen_random_uuid(), ?, 'PUSH', ?, 'T', 'B', t, ?, 1, t, now() FROM (SELECT now() + ?::interval AS t) x", who, type, status, when);
+    }
+
     /** What the version before this round's main (b46b998e) has of the repeatable migrations; its data isn't needed here. */
     public static class R__India_places extends BaseJavaMigration {
         @Override

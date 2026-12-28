@@ -6,6 +6,7 @@ import in.apnidukan.common.notify.Language;
 import in.apnidukan.common.notify.MessageText;
 import in.apnidukan.common.notify.NoticeTexts;
 import in.apnidukan.common.notify.Notifications;
+import in.apnidukan.notifications.domain.Audience;
 import in.apnidukan.notifications.domain.Channel;
 import in.apnidukan.notifications.repo.NotificationStore;
 import in.apnidukan.notifications.repo.PushSubscriptionStore;
@@ -44,7 +45,8 @@ public class NotificationService implements Notifications {
 
     /**
      * @param strictTexts app.notifications.strict-texts: a message whose English differs from its text in
-     *                    notices/en.properties fails (the tests turn it on; production doesn't check)
+     *                    notices/en.properties, or whose type is in no app's list, fails (the tests turn it on;
+     *                    production doesn't check)
      */
     public NotificationService(NotificationStore jobs, PushSubscriptionStore devices, SmsTemplates smsTemplates,
                                Clock clock, InboxVersions versions, UserDirectory users,
@@ -67,6 +69,7 @@ public class NotificationService implements Notifications {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void queue(Notice notice) {
+        checkPlaced(notice);
         Notice cleaned = clean(inReadersLanguage(List.of(notice)).get(0));
         jobs.insert(cleaned, Channel.PUSH, clock.instant());
         if (!cleaned.smsVariables().isEmpty() && smsTemplates.forType(notice.type()).isPresent()) {
@@ -81,6 +84,7 @@ public class NotificationService implements Notifications {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void queueTo(Notice notice, List<UUID> deviceIds) {
+        checkPlaced(notice);
         Notice cleaned = clean(inReadersLanguage(List.of(notice)).get(0));
         jobs.insertTo(cleaned, deviceIds, clock.instant());
         versions.bumpAfterCommit(List.of(notice.userId()));
@@ -88,7 +92,8 @@ public class NotificationService implements Notifications {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void queueAll(List<Notice> notices) {
+    public List<Queued> queueAll(List<Notice> notices) {
+        notices.forEach(this::checkPlaced);
         List<Map.Entry<Notice, Channel>> rows = new ArrayList<>();
         for (Notice notice : inReadersLanguage(notices)) {
             Notice cleaned = clean(notice);
@@ -97,8 +102,14 @@ public class NotificationService implements Notifications {
                 rows.add(Map.entry(cleaned, Channel.SMS));
             }
         }
-        jobs.insertAll(rows, clock.instant());
+        List<Queued> written = jobs.insertAll(rows, clock.instant());
         versions.bumpAfterCommit(notices.stream().map(Notice::userId).toList());
+        return written;
+    }
+
+    @Override
+    public Map<UUID, Fate> fates(Collection<UUID> ids, Instant from) {
+        return jobs.fates(ids, from);
     }
 
     @Override
@@ -144,6 +155,16 @@ public class NotificationService implements Notifications {
             out.add(title.isPresent() && body.isPresent() ? n.withWords(title.get(), body.get()) : n);
         }
         return out;
+    }
+
+    /**
+     * A message in no app's list would never be found by somebody with notifications off. Checked only when strict (the
+     * tests): in production a booking is never refused for it.
+     */
+    private void checkPlaced(Notice n) {
+        if (strictTexts && !Audience.placed(n.type())) {
+            throw new IllegalStateException("No app lists messages of type " + n.type() + ": give it a place in Audience");
+        }
     }
 
     /**

@@ -20,8 +20,8 @@ import java.util.UUID;
  *   <li>PLAY_REPORT: play_external_transactions REFUSED, NO_STATE (the salon's PIN code has no known state) or
  *       PENDING for more than 20 hours (status LATE); only those not DONE, by ix_play_external_open (V248,
  *       Siddharth's J3: its status &lt;&gt; 'DONE' written out so the planner can always match the partial index);</li>
- *   <li>CHARGE_NO_SALON, CHARGE_GONE_SHOP_UNKNOWN, CHARGE_CLOSED_NO_PAYMENT, PLAY_DROP_NO_REASON: payment_attention
- *       rows written where the code meets them (V246).</li>
+ *   <li>CHARGE_NO_SALON, CHARGE_GONE_SHOP_UNKNOWN, CHARGE_CLOSED_NO_PAYMENT, PLAY_DROP_NO_REASON, PAID_FOR_FREE_DAYS:
+ *       payment_attention rows written where the code meets them (V246, V331).</li>
  * </ul>
  * An item marked done (payment_attention.done_at) leaves the list; sending a report again takes the mark away.
  */
@@ -35,7 +35,7 @@ public class PaymentAttentionStore {
 
     /** The kinds only written to payment_attention (nothing else keeps them). */
     public static final List<String> NOTED = List.of("CHARGE_NO_SALON", "CHARGE_GONE_SHOP_UNKNOWN",
-            "CHARGE_CLOSED_NO_PAYMENT", "PLAY_DROP_NO_REASON");
+            "CHARGE_CLOSED_NO_PAYMENT", "PLAY_DROP_NO_REASON", "PAID_FOR_FREE_DAYS");
 
     private static final String ITEMS = """
             SELECT x.kind, x.ref_id, x.shop_id, s.name AS shop_name, x.status, x.since, x.detail FROM (
@@ -58,7 +58,7 @@ public class PaymentAttentionStore {
                 SELECT a.kind, a.ref_id, a.shop_id, 'OPEN', a.created_at, a.detail
                 FROM payment_attention a WHERE a.done_at IS NULL
                   AND a.kind IN ('CHARGE_NO_SALON', 'CHARGE_GONE_SHOP_UNKNOWN', 'CHARGE_CLOSED_NO_PAYMENT',
-                                 'PLAY_DROP_NO_REASON')
+                                 'PLAY_DROP_NO_REASON', 'PAID_FOR_FREE_DAYS')
             ) x LEFT JOIN shops s ON s.id = x.shop_id
             WHERE NOT EXISTS (SELECT 1 FROM payment_attention d WHERE d.kind = x.kind AND d.ref_id = x.ref_id
                               AND d.done_at IS NOT NULL)

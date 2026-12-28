@@ -15,6 +15,23 @@ public interface SalonFacts {
     /** What the field team checks on a visit: the salon's services, its week and its ratings so far. */
     Profile profile(UUID shopId);
 
+    /**
+     * How many people booked this salon through Clozest for the first time and came, ever: the number on the owner's Dashboard. Those who
+     * work there and deleted accounts aren't counted.
+     */
+    int firstOnlineCustomers(UUID shopId);
+
+    /** What became of all online bookings of this salon so far, those of the people who work there left out. */
+    Booked booked(UUID shopId);
+
+    /**
+     * {@code made} is the sum of the others without {@code neverStarted}, which is part of {@code missed}.
+     * @param came         done, or in the chair now
+     * @param neverStarted missed by itself: nobody at the salon tapped anything (nobody came, or they don't use the app)
+     */
+    record Booked(int made, int came, int missed, int neverStarted, int cancelledBySalon, int cancelledByCustomer, int toCome) {
+    }
+
     record Size(int barbers, int services) {
     }
 

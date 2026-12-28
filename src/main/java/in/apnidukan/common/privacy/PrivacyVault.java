@@ -21,4 +21,10 @@ public interface PrivacyVault {
      *               SHOP_CLOSED, LEAD_FORGOTTEN_ASKED, LEAD_FORGOTTEN_INACTIVE, WHATSAPP_FORGOTTEN_ASKED
      */
     void keep(Subject subject, String subjectId, String reason, Map<String, ?> data, Instant now);
+
+    /**
+     * A mark by which the same value is known again and nothing else: a keyed hash (HMAC-SHA256, hex) under the vault's key. A number can't be
+     * read or worked out from it without that key. Another {@code purpose} gives another mark. A new vault key: no old mark fits any more.
+     */
+    String mark(String purpose, String value);
 }

@@ -203,6 +203,15 @@ class CantFindIntegrationTest extends SalonPageTestBase {
                 + "It doesn't count as missed or cancelled late.");
         assertThat(post("/admin/salon/strikes/" + booking + "/remove", map("reason", "Again"), support).status()).isEqualTo(404);
         assertThat(told(asha)).filteredOn(t -> t.startsWith("STRIKE_REMOVED|")).as("told once").hasSize(1);
+        // With notifications off she still finds each of them in the app, and only there
+        Object list = ok(get("/me/notifications?app=customer", asha));
+        assertThat((List<?>) field(list, "items")).extracting(i -> field(i, "type"))
+                .contains("CANT_FIND_NO_ANSWER", "CANT_FIND_ANSWERED", "STRIKE_REMOVED");
+        assertThat(field(list, "unread")).isEqualTo(((List<?>) field(list, "items")).size());
+        assertThat((List<?>) field(ok(get("/me/notifications?app=partner", asha)), "items")).isEmpty();
+        assertThat(String.valueOf(ok(get("/me/notifications?app=partner", owner)))).contains("SALON_CANT_FIND").doesNotContain("STRIKE_REMOVED");
+        assertThat(post("/me/notifications/read?app=customer", map(), asha).status()).isEqualTo(204);
+        assertThat(field(ok(get("/me/notifications/unread-count?app=customer", asha)), "unread")).isEqualTo(0);
     }
 
     @Test

@@ -39,13 +39,13 @@ public class AppointmentStore {
     private static final String COLUMNS = "id, shop_id, staff_id, kind, block_type, closure_id, customer_id, "
             + "booking_no, guest_name, start_code, starts_at, ends_at, status, started_at, "
             + "started_with_code, cancel_reason, created_by, client_request_id, created_at, updated_at, "
-            + "requested_staff_id, barber_kept_id, late_booking_id, woman_chosen, woman_yes_id, asked_name, other_person_id, asked_person";
+            + "requested_staff_id, barber_kept_id, late_booking_id, woman_chosen, woman_yes_id, asked_name, other_person_id, asked_person, by_phone";
     /** COLUMNS, as read from appointments a (a constant: the SQL is never built at run time). */
     private static final String A_COLUMNS = "a.id, a.shop_id, a.staff_id, a.kind, a.block_type, a.closure_id, "
             + "a.customer_id, a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, a.started_at, a.started_with_code, "
             + "a.cancel_reason, a.created_by, a.client_request_id, a.created_at, a.updated_at, "
             + "a.requested_staff_id, a.barber_kept_id, a.late_booking_id, a.woman_chosen, a.woman_yes_id, a.asked_name, "
-            + "a.other_person_id, a.asked_person";
+            + "a.other_person_id, a.asked_person, a.by_phone";
     private static final String HOLDING = "status IN ('CONFIRMED', 'IN_SERVICE', 'BLOCKED')";
     // Whole statements as constants: no SQL is ever built from values (they always go in as ? parameters)
     /**
@@ -57,7 +57,7 @@ public class AppointmentStore {
             + "a.closure_id, a.customer_id, a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, "
             + "a.started_at, a.started_with_code, a.cancel_reason, a.created_by, a.client_request_id, a.created_at, "
             + "a.updated_at, a.requested_staff_id, a.barber_kept_id, a.late_booking_id, a.woman_chosen, a.woman_yes_id, "
-            + "a.asked_name, a.other_person_id, a.asked_person FROM unnest(?::uuid[]) AS b(id) "
+            + "a.asked_name, a.other_person_id, a.asked_person, a.by_phone FROM unnest(?::uuid[]) AS b(id) "
             + "JOIN appointments a ON a.staff_id = b.id AND a.time_range && tstzrange(?, ?, '[)') "
             + "WHERE a." + HOLDING + " AND a.id <> ? ORDER BY a.starts_at";
     /** What free-time checks read of the same rows: the barber, the times and whether it is a block (4 columns). */
@@ -153,7 +153,7 @@ public class AppointmentStore {
      */
     public boolean insertIfFree(Appointment a) {
         List<UUID> saved = jdbc.query("INSERT INTO appointments (" + COLUMNS + ") VALUES "
-                        + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT ON CONSTRAINT ex_appointments_no_overlap DO NOTHING RETURNING id",
                 (rs, i) -> rs.getObject(1, UUID.class),
                 a.id(), a.shopId(), a.staffId(), a.kind().name(), a.blockType() == null ? null : a.blockType().name(),
@@ -161,7 +161,7 @@ public class AppointmentStore {
                 at(a.startsAt()), at(a.endsAt()), a.status().name(), at(a.startedAt()), a.startedWithCode(),
                 a.cancelReason(), a.createdBy(), a.clientRequestId(), at(a.createdAt()), at(a.updatedAt()),
                 a.requestedStaffId(), a.barberKeptId(), a.lateBookingId(), a.womanChosen(), a.womanYesId(),
-                a.askedName(), a.otherPersonId(), a.askedPerson());
+                a.askedName(), a.otherPersonId(), a.askedPerson(), a.byPhone());
         return !saved.isEmpty();
     }
 
@@ -1014,7 +1014,7 @@ public class AppointmentStore {
                         + "a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, a.started_at, "
                         + "a.started_with_code, a.cancel_reason, a.created_by, a.client_request_id, a.created_at, "
                         + "a.updated_at, a.requested_staff_id, a.barber_kept_id, a.late_booking_id, a.woman_chosen, a.woman_yes_id, "
-                        + "a.asked_name, a.other_person_id, a.asked_person FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS r(s, e, i) "
+                        + "a.asked_name, a.other_person_id, a.asked_person, a.by_phone FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS r(s, e, i) "
                         + "JOIN appointments a ON a.staff_id = ? "
                         + "AND a.time_range && tstzrange(r.s::timestamptz, r.e::timestamptz, '[)') "
                         + "WHERE a." + HOLDING + " ORDER BY r.i, a.starts_at", ps -> {
@@ -1087,7 +1087,8 @@ public class AppointmentStore {
                 rs.getObject("requested_staff_id", UUID.class), rs.getObject("barber_kept_id", UUID.class),
                 rs.getObject("late_booking_id", UUID.class), rs.getBoolean("woman_chosen"),
                 rs.getObject("woman_yes_id", UUID.class), rs.getString("asked_name"),
-                rs.getObject("other_person_id", UUID.class), rs.getObject("asked_person", Integer.class));
+                rs.getObject("other_person_id", UUID.class), rs.getObject("asked_person", Integer.class),
+                rs.getBoolean("by_phone"));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

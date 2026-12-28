@@ -29,6 +29,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Razorpay, for the salons' subscription (the regular payment gateway, not RazorpayX):
@@ -446,10 +450,14 @@ public class RazorpayGateway {
      * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
      */
     public SubscriptionInfo subscription(String subscriptionId) {
+        return subscription(subscriptionId, ANSWER_TIMEOUT);
+    }
+
+    private SubscriptionInfo subscription(String subscriptionId, Duration atMost) {
         if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
             throw new IllegalArgumentException("Not a Razorpay subscription id");
         }
-        JsonNode sub = get("/v1/subscriptions/" + subscriptionId);
+        JsonNode sub = get("/v1/subscriptions/" + subscriptionId, atMost);
         return new SubscriptionInfo(sub.path("status").asString("").toUpperCase(java.util.Locale.ROOT),
                 sub.path("payment_method").asString("").toLowerCase(java.util.Locale.ROOT));
     }
@@ -545,10 +553,14 @@ public class RazorpayGateway {
      * import of past payments (PaymentImport). 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
      */
     public List<PaidInvoice> paidInvoices(String subscriptionId, int skip) {
+        return paidInvoices(subscriptionId, skip, ANSWER_TIMEOUT);
+    }
+
+    private List<PaidInvoice> paidInvoices(String subscriptionId, int skip, Duration atMost) {
         if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
             throw new IllegalArgumentException("Not a Razorpay subscription id");
         }
-        JsonNode answer = get("/v1/invoices?subscription_id=" + subscriptionId + "&count=100&skip=" + skip);
+        JsonNode answer = get("/v1/invoices?subscription_id=" + subscriptionId + "&count=100&skip=" + skip, atMost);
         List<PaidInvoice> paid = new ArrayList<>();
         for (JsonNode invoice : answer.path("items")) {
             String paymentId = invoice.path("payment_id").asString("");
@@ -650,15 +662,58 @@ public class RazorpayGateway {
         return refunds;
     }
 
+    /**
+     * Questions somebody waits for all together: from now on they take at most {@code all} in sum, each one what is left of it (and at
+     * most its own 8 seconds). 503 PAYMENTS_UNAVAILABLE once it is used up, as for no answer.
+     */
+    public Together within(Duration all) {
+        return new Together(System.nanoTime() + all.toNanos());
+    }
+
+    /** See {@link #within}. */
+    public final class Together {
+
+        private final long until;
+
+        private Together(long until) {
+            this.until = until;
+        }
+
+        /** As {@link RazorpayGateway#subscription}. */
+        public SubscriptionInfo subscription(String subscriptionId) {
+            return RazorpayGateway.this.subscription(subscriptionId, left());
+        }
+
+        /** As {@link RazorpayGateway#paidInvoices}, the newest 100. */
+        public List<PaidInvoice> paidInvoices(String subscriptionId) {
+            return RazorpayGateway.this.paidInvoices(subscriptionId, 0, left());
+        }
+
+        private Duration left() {
+            Duration left = Duration.ofNanos(until - System.nanoTime());
+            if (left.toMillis() <= 0) {
+                log.warn("Razorpay's answers took too long together");
+                throw unavailable();
+            }
+            return left.compareTo(ANSWER_TIMEOUT) < 0 ? left : ANSWER_TIMEOUT;
+        }
+    }
+
     private JsonNode get(String path) {
+        return get(path, ANSWER_TIMEOUT);
+    }
+
+    /** The whole answer within {@code atMost}, its body too (a request's own timeout ends with its headers). */
+    private JsonNode get(String path, Duration atMost) {
         requireKeys();
+        HttpRequest request = HttpRequest.newBuilder(endpoint.resolve(path))
+                .timeout(atMost)
+                .header("Authorization", authorization())
+                .GET()
+                .build();
+        CompletableFuture<HttpResponse<byte[]>> asked = http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
         try {
-            HttpRequest request = HttpRequest.newBuilder(endpoint.resolve(path))
-                    .timeout(ANSWER_TIMEOUT)
-                    .header("Authorization", authorization())
-                    .GET()
-                    .build();
-            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> response = asked.get(atMost.toMillis(), TimeUnit.MILLISECONDS);
             int status = response.statusCode();
             if (status == 400 || status == 404) {
                 // Not Razorpay being down: it doesn't know this id (one made with the test keys, say)
@@ -672,10 +727,15 @@ public class RazorpayGateway {
         } catch (JacksonException e) {
             log.warn("Razorpay's answer to a read wasn't readable");
             throw unavailable();
-        } catch (IOException e) {
-            log.warn("Razorpay didn't answer a read: {}", e.getClass().getSimpleName());
+        } catch (ExecutionException e) {
+            log.warn("Razorpay didn't answer a read: {}", e.getCause() == null ? "?" : e.getCause().getClass().getSimpleName());
+            throw unavailable();
+        } catch (TimeoutException e) {
+            asked.cancel(true);
+            log.warn("Razorpay didn't answer a read in time");
             throw unavailable();
         } catch (InterruptedException e) {
+            asked.cancel(true);
             Thread.currentThread().interrupt();
             throw unavailable();
         }

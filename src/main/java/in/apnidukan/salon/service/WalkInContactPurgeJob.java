@@ -21,8 +21,8 @@ import java.time.LocalDate;
  * (SalonDayService.cancel); this round takes the rest once their day is over (India time): a no-show (a walk-in kept
  * for later that nobody came for), or cancelled (a no-show undone closes it as cancelled). A walk-in still in the
  * chair after midnight is never touched (the automatic end completes it). Deleting a "no" never brings back an older
- * yes (CustomerStore.purgeUnfinished). Only rows added in the last {@link #LOOK_BACK} are looked at (a walk-in is for
- * today; older rows were dealt with by earlier rounds; a row older than that whose walk-in was closed even later
+ * yes (CustomerStore.purgeUnfinished). One booked by phone is looked for by its day, however long before it was written
+ * down. Of the others only rows added in the last {@link #LOOK_BACK} are looked at (a walk-in is for today; older rows were dealt with by earlier rounds; a row older than that whose walk-in was closed even later
  * stays: scenario 18.34), 1,000 at a time, each slice its own short transaction. Safe on several servers (a job lease)
  * and to run twice.
  */

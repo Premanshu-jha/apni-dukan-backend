@@ -216,7 +216,7 @@ public class TicketAssigner implements SupportDesk {
         if (staff.isEmpty()) {
             return null;
         }
-        Map<UUID, Long> open = store.openCounts(staff);
+        Map<UUID, Long> open = store.workCounts(staff);
         long fewest = Long.MAX_VALUE;
         List<UUID> tied = new ArrayList<>();
         for (UUID id : staff) {

@@ -247,6 +247,10 @@ the owner.": never "got a no", decided 17 Dec 2026) and `SALON_LEAVE_CLOSED` (ba
 
 ## 4. Loyalty (Pro) — built (stream C, `feat/grow-pro-c`)
 
+**Since V325 the owner can switch it off and on, and every reward that has a last day says it:** README, "Loyalty off and
+on" (`PUT /salon/loyalty/switch`, `lastDay`, `loyaltyEnded`, `rewardLastDay`). "30 days after Pro" below is 30 whole days after
+loyalty ended, whichever way.
+
 Rule (Premanshu): every 6th visit 50% off by default; the owner changes the two numbers (4–10 visits, 10–100%). A
 visit counts once it is done (completed, with a priced service), one a day per customer (the India date of its start),
 online customers by their account, walk-ins only by their number, only while the salon is on Pro, from the day it is
@@ -261,7 +265,7 @@ and visits stop counting.
 ### 4.1 `GET /api/v1/salon/loyalty`, `PUT /api/v1/salon/loyalty`
 
 GET: owner and helpers (barbers 403 `NOT_ALLOWED`); PUT: owner (helpers 403 `OWNER_ONLY`), Pro only (409
-`PLAN_FEATURE`). Not on Pro: GET answers `"available": false` and every other field null.
+`PLAN_FEATURE`), not while switched off (409 `LOYALTY_OFF`). Not on Pro: GET answers `"available": false` and every other field null.
 
 ```json
 {
@@ -355,7 +359,7 @@ visit.
 - **The salon's loyalty rule in the customer app** (Pooja's H2; optional, older apps ignore it): the same free times
   carry `"loyalty": {"every": 6, "percent": 50, "count": 4, "countedSince": "2026-12-01"}` while the salon's loyalty
   counts (on Pro), else `null`; `countedSince` (optional, Kavya): the India day this customer's count started there,
-  the later of the salon's start on Pro and their last reward
+  the later of the salon's start on Pro and their last reward; null when visits from before that start count on
   (also in the 30 days after Pro, when nothing new counts, while moving a booking, and at a Pro salon where loyalty
   hasn't run yet: its first booking or walk-in priced starts it). Read in the same one read as `reward`. `every` and `percent` are the
   salon's rule (`PUT /salon/loyalty`), for "Every {every}th visit: {percent}% off"; `count` is this customer's visits
@@ -475,11 +479,11 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   answer is tried again. A Razorpay charge made after the subscription's cancel was asked (by when the payment was
   made, not when its webhook came) is refunded in full: reason `AFTER_STOP`, webhook result `REFUNDING_AFTER_STOP`
   (B2), so "nothing more is charged" holds. The owner gets `SUBSCRIPTION_STOPPED_CLOZEST` in the app ("AutoPay stopped by Clozest":
-  nothing more is charged, the salon stays on until its paid time ends, AutoPay can be set up again; Deepak's 4). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
+  nothing more is charged, until which day customers still find the salon (3 days after its paid time ends) or that it is hidden already, AutoPay can be set up again; Deepak's 4). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
   other refusal is tried again.
 - **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
   `{"paidInvoices": 2, "applied": [{"paymentId": "pay_…", "periodEnd": "…", "result": "CREDITED"}], "subscription":
-  {…as above}}`. Reads the subscription's paid invoices back from Razorpay (the latest 100); each whose payment isn't
+  {…as above}, "notAtRazorpay": []}`. Reads the paid invoices of the salon's subscription, and of the newest 20 stopped before it, back from Razorpay (the latest 100 of each); each whose payment isn't
   in the payments ledger (M2: whatever month it paid for, so a lost second charge for a month paid already is found
   and refunded in full as a same-month double charge) is applied exactly as its `subscription.charged` webhook would
   have been (paid time, the owner's message, the ledger), with the plan its amount paid for, not the subscription's
@@ -488,7 +492,8 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   any), `REFUNDING_DOUBLE` (a second charge for a month paid: going back in full), `REFUNDING_CLOSED` (the shop is
   closed or its owner deleted before the payment was made: going back in full), `REFUNDING_AFTER_STOP` (made after
   the AutoPay stop was asked: going back in full) or `NOTHING` (nothing changed for the salon). 409 `SUBSCRIPTION_NOT_STARTED`, 409
-  `NO_AUTOPAY` (no Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer; nothing applied).
+  `NO_AUTOPAY` (never a Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer, or took over 10 seconds to list them; nothing applied).
+  `notAtRazorpay`: the subscriptions Razorpay doesn't know (made with other keys).
 - **Refunds that don't go through** (D6): `GET /api/v1/admin/subscriptions/refunds/failing` → `[{"paymentId",
   "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE" | "SHOP_CLOSED" | "AFTER_STOP"), "attempts", "failures",
   "createdAt", "lastTriedAt", "paidElsewherePaise", "remainingPaise", "todo"}]`, newest first, at most 200: not
