@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.1</version>
+        <version>4.1.4</version>
         <relativePath/>
     </parent>
 
@@ -20,11 +20,11 @@
     <properties>
         <java.version>21</java.version>
         <!-- AWS SDK v2, used to talk to Cloudflare R2 (S3-compatible). Update to the newest 2.x when IntelliJ suggests it. -->
-        <aws-sdk.version>2.57.3</aws-sdk.version>
+        <aws-sdk.version>2.61.4</aws-sdk.version>
         <jjwt.version>0.13.0</jjwt.version>
 
         <!-- Automatic code checks (run by "mvn verify" and on every pull request) -->
-        <jacoco.version>0.8.15</jacoco.version>
+        <jacoco.version>0.8.16</jacoco.version>
         <!-- Build fails if tests cover less than this share of the code's lines / branches. Today about 89% / 72-75%;
              the branch figure moves a little between runs (tests that race requests), so its minimum keeps a margin.
              mvn verify runs the integration tests, so it needs Docker running (mvn verify -Djacoco.skip=true without). -->
@@ -32,7 +32,7 @@
         <coverage.branches.minimum>0.68</coverage.branches.minimum>
         <spotbugs-plugin.version>4.10.5.0</spotbugs-plugin.version>
         <findsecbugs.version>1.14.0</findsecbugs.version>
-        <errorprone.version>2.51.0</errorprone.version>
+        <errorprone.version>2.52.0</errorprone.version>
         <archunit.version>1.5.1</archunit.version>
     </properties>
 
@@ -141,7 +141,7 @@
         <dependency>
             <groupId>org.apache.poi</groupId>
             <artifactId>poi-ooxml</artifactId>
-            <version>5.4.1</version>
+            <version>6.0.1</version>
         </dependency>
         <dependency>
             <groupId>org.apache.pdfbox</groupId>
